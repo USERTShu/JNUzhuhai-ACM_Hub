@@ -1,0 +1,12 @@
+/.runtime/
+.env
+.env.*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.log
+node_modules/
+.DS_Store
