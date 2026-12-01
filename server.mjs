@@ -1,8 +1,10 @@
+import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import {
   db, transaction, hashPassword, checkPassword, createSession, sessionHash, sessionLifetime,
 } from './database.mjs';
+import { controlHost, createServiceControl, readServiceState } from './scripts/service-control.mjs';
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -528,7 +530,64 @@ const server = createServer(async (req, res) => {
 });
 
 const port = Number(process.env.ACM_PORT || 3000);
-server.listen(port, process.env.ACM_HOST || '127.0.0.1', () => console.log(`JNU珠海ACM基地 · http://localhost:${port}`));
-for (const signal of ['SIGTERM', 'SIGINT']) {
-  process.on(signal, () => server.close(() => { db.close(); process.exit(0); }));
+const managedToken = process.connected ? process.env.ACM_SERVICE_TOKEN : null;
+let control;
+let shutdown;
+
+function closeApplication() {
+  shutdown ??= new Promise((resolve, reject) => {
+    server.close(() => {
+      try {
+        db.close();
+        resolve();
+      } catch (error) {
+        reject(error);
+      }
+    });
+  });
+  return shutdown;
 }
+
+async function quit() {
+  await closeApplication();
+  control?.close();
+}
+
+function reportError(error) {
+  console.error(error);
+  process.exitCode = 1;
+}
+
+if (managedToken) {
+  process.once('disconnect', () => {
+    try {
+      if (readServiceState()?.token === managedToken) return;
+    } catch (error) {
+      reportError(error);
+    }
+    quit().catch(reportError);
+  });
+}
+
+async function launch() {
+  server.listen(port, process.env.ACM_HOST || '127.0.0.1');
+  await once(server, 'listening');
+  if (shutdown) return;
+  if (managedToken) {
+    control = createServiceControl(managedToken, closeApplication);
+    control.listen(0, controlHost);
+    await once(control, 'listening');
+    if (process.connected) process.send({ controlPort: control.address().port });
+  }
+  console.log(`JNU珠海ACM基地 · http://localhost:${port}`);
+}
+
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.on(signal, () => quit().catch(reportError));
+}
+
+launch().catch(async error => {
+  reportError(error);
+  if (managedToken && process.connected) process.send({ error: error.code || 'STARTUP_FAILED' });
+  await quit().catch(reportError);
+});

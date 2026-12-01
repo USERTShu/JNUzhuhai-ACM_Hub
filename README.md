@@ -4,13 +4,20 @@
 
 ## 本地运行
 
-需要 Linux、Node.js 22.13 或更新版本、Bash、`flock` 和 `curl`。应用使用 Node.js 内置的 SQLite 和密码散列功能，无需安装 npm 依赖。
+macOS、Windows 和 Linux 使用相同的命令。安装 Node.js 22.13 或更新版本后，在项目目录中运行：
 
-```bash
-./start.sh
-./stop.sh
+```sh
+npm start
 ```
 
-启动后访问 <http://localhost:3000>。重复执行启动或关闭脚本不会创建重复进程。若要使用其他端口，可执行 `ACM_PORT=3001 ./start.sh`。
+服务在后台运行。打开 <http://localhost:3000> 访问站点。关闭时运行：
 
+```sh
+npm stop
+```
 
+重复启动或关闭不会影响其他进程。端口已占用时，可以用 `npm start -- --port 3001` 改用 3001，关闭仍然用 `npm stop`。应用无需安装 npm 依赖。
+
+macOS 和 Linux 也可使用 `./start.sh` 和 `./stop.sh`。若 Windows PowerShell 阻止执行 npm 脚本，可使用 `npm.cmd start` 和 `npm.cmd stop`。
+
+从旧版升级时，先使用旧版的 `./stop.sh` 关闭正在运行的服务。

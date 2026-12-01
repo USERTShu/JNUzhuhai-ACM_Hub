@@ -3,6 +3,12 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.13.0" },
-  "scripts": { "start": "node server.mjs", "check": "node --check server.mjs && node --check database.mjs && node --check public/app.js && node --check public/demo.js" }
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node scripts/service.mjs start",
+    "check": "node --check server.mjs && node --check database.mjs && node --check public/app.js && node --check public/demo.js && node --check scripts/service.mjs && node --check scripts/service-control.mjs",
+    "stop": "node scripts/service.mjs stop"
+  }
 }

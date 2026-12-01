@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 
 const dataDirectory = resolve(process.env.ACM_DATA_DIR || '.runtime');
-process.umask(0o077);
+if (process.platform !== 'win32') process.umask(0o077);
 mkdirSync(dataDirectory, { recursive: true });
 export const db = new DatabaseSync(resolve(dataDirectory, 'acm.sqlite'));
 db.exec(`
