@@ -274,7 +274,7 @@ function readProgress(blocks, row, proofs) {
   }).map(question => [question.id, savedAnswers[question.id]]));
   const answeredCount = Object.keys(answers).length;
   const finished = completed.length === problems.length && answeredCount === questions.length;
-  return { completed, answers, finished, started: Boolean(completed.length || answeredCount) };
+  return { completed, answers, finished, started: Boolean(proofs.length || answeredCount) };
 }
 
 function serializeDocument(row, detail = false) {
@@ -565,13 +565,25 @@ async function documentsRoute(req, res, user, path) {
   if (route[2] === 'responses' && req.method === 'GET') {
     if (document.kind !== 'training') fail(404, '找不到这项训练任务。');
     const rows = db.prepare(`
-      SELECT users.name, users.account, progress.* FROM progress
-      JOIN users ON users.id = progress.user_id WHERE document_id = ?
-      ORDER BY users.name, users.account
-    `).all(document.id);
-    return json(res, rows.map(row => ({
-      userId:row.user_id, proofs: proofIds(document.id,row.user_id), name: row.name, account: row.account, ...readProgress(JSON.parse(document.blocks), row, proofIds(document.id,row.user_id)),
-    })));
+      SELECT u.id AS user_id, u.name, u.account, m.role, p.completed, p.answers, evidence.problems
+      FROM membership m
+      JOIN users u ON u.id = m.user_id
+      LEFT JOIN progress p ON p.user_id = u.id AND p.document_id = ?
+      LEFT JOIN (
+        SELECT user_id, json_group_array(problem) AS problems
+        FROM proofs WHERE document_id = ? GROUP BY user_id
+      ) evidence ON evidence.user_id = u.id
+      WHERE m.team_id = ? AND u.role = 'student'
+      ORDER BY u.name, u.account
+    `).all(document.id, document.id, document.team_id);
+    const blocks = JSON.parse(document.blocks);
+    return json(res, rows.map(row => {
+      const proofs = JSON.parse(row.problems || '[]');
+      return {
+        userId: row.user_id, name: row.name, account: row.account, role: row.role,
+        proofs, ...readProgress(blocks, row, proofs),
+      };
+    }));
   }
   if (!route[2] && req.method === 'GET') {
     const progress = db.prepare('SELECT * FROM progress WHERE document_id = ? AND user_id = ?').get(document.id, user.id);

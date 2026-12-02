@@ -376,7 +376,7 @@ function detailPage(item) {
         ${!training ? `<span>${icon('calendar')}${dateLabel(item.updatedAt)} 更新</span>` : ''}</div>
       </div>
       ${item.team.canManage ? `<div class="detail-actions"><a class="button button-outline" href="${docPath(item)}/edit" data-link>${icon('edit')}编辑</a>
-        ${training ? '<button class="button button-outline" type="button" data-action="responses">查看训练记录</button>' : ''}</div>` : ''}
+        ${training ? '<button class="button button-outline" type="button" data-action="responses">查看完成情况</button>' : ''}</div>` : ''}
     </header>
     ${item.blocks.map(block => {
       if (block.type === 'problems') return problemBlock(block, item, sample);
@@ -390,7 +390,7 @@ function detailPage(item) {
 
 function updateProgressView(progress) {
   const item = state.detail;
-  item.progress = progress;
+  item.progress = { ...progress, started: progress.started || Boolean(item.proofs?.length) };
   const status = taskStatus(item);
   const badge = $('#document-status');
   badge.className = `status status-${status.id}`;
@@ -469,6 +469,7 @@ async function uploadProof(field, item, file) {
     row.querySelector('[data-problem]').disabled = false;
     row.querySelector('a[href^="/api/proofs/"]').hidden = false;
     field.placeholder = '粘贴新截图以替换';
+    updateProgressView(item.progress);
     noticeText('截图已保存');
   } catch (error) {
     field.placeholder = previousPlaceholder;
@@ -662,17 +663,76 @@ function showDialog(title, content, confirmAction = '') {
   document.body.append(dialog);
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
   dialog.showModal();
+  return dialog;
+}
+
+function memberResponseDetails(item, row) {
+  const blocks = item.blocks.filter(block => block.type !== 'text');
+  if (!blocks.length) return '<p class="muted">此任务只有说明文字。</p>';
+  return blocks.map(block => {
+    const content = block.type === 'problems'
+      ? `<ul class="response-items">${block.problems.map(problem => {
+        const completed = row.completed.includes(problem.id);
+        const screenshot = row.proofs.includes(problem.id);
+        return `<li><span>${esc(problem.label)}</span>
+          <span class="status status-${completed ? 'done' : 'pending'}">${completed ? '已完成' : '未完成'}</span>
+          ${screenshot ? `<a class="text-link" href="/api/proofs/${item.id}/${problem.id}/${row.userId}" target="_blank" rel="noopener" aria-label="${esc(problem.label)}的通过截图">查看截图</a>` : '<span class="muted">未上传截图</span>'}
+        </li>`;
+      }).join('')}</ul>`
+      : `<dl class="response-items">${block.questions.map(question => {
+        const answered = Object.hasOwn(row.answers, question.id);
+        return `<div><dt>${esc(question.label)}</dt><dd ${answered ? '' : 'class="muted"'}>${answered ? esc(row.answers[question.id]) : '未作答'}</dd></div>`;
+      }).join('')}</dl>`;
+    return `<section class="response-block"><div class="panel-heading"><h3>${esc(block.title)}</h3>
+      <span class="block-count">${blockProgress(block, row)}</span></div>${content}</section>`;
+  }).join('');
 }
 
 async function showResponses(item) {
   const rows = await api(`/api/documents/${item.id}/responses`);
   if (state.detail !== item) return;
-  const questions = item.blocks.flatMap(block => block.questions || []);
-  showDialog('训练记录', rows.length ? `<div class="response-list">${rows.map(row => `<article>
-    <h3>${esc(row.name)} <small>${esc(row.account)}</small></h3><p>${row.finished ? '已完成' : '进行中'} · ${row.completed.length} / ${item.problemCount} 道题</p>
-    ${item.blocks.flatMap(block => block.problems || []).filter(problem => row.proofs.includes(problem.id)).map(problem => `<p><a class="text-link" href="/api/proofs/${item.id}/${problem.id}/${row.userId}" target="_blank" rel="noopener">${esc(problem.label)} · 查看通过截图</a></p>`).join('')}
-    ${questions.filter(question => Object.hasOwn(row.answers, question.id)).map(question => `<dl><dt>${esc(question.label)}</dt><dd>${esc(row.answers[question.id])}</dd></dl>`).join('')}
-  </article>`).join('')}</div>` : '<p class="muted">暂时没有训练记录。</p>');
+
+  if (!rows.length) {
+    showDialog('任务完成情况', '<p class="muted">团队暂无学员。</p>');
+    return;
+  }
+
+  const members = rows.map(row => ({ row, status: taskStatus({ progress: row }) }));
+  const counts = { done: 0, active: 0, pending: 0 };
+  for (const { status } of members) counts[status.id]++;
+
+  const filterOptions = tabs.filter(tab => tab.id !== 'all');
+  const dialog = showDialog('任务完成情况', `
+    <div class="response-toolbar"><strong>${esc(item.title)}</strong><span class="muted">共 ${rows.length} 位学员</span></div>
+    <dl class="response-stats">${filterOptions.map(tab => `<div><dt>${tab.label}</dt><dd>${counts[tab.id]}</dd></div>`).join('')}</dl>
+    <label class="field response-filter"><span>完成状态</span><span class="select-field">
+      <select><option value="all">全部学员</option>${filterOptions.map(tab => `<option value="${tab.id}">${tab.label}</option>`).join('')}</select>${icon('chevron')}</span>
+    </label>
+    <div class="response-list">${members.map(({ row, status }, index) => `<details class="response-member" data-response-index="${index}" data-status="${status.id}">
+      <summary><span class="response-person"><strong>${esc(row.name)}</strong><small>${esc(row.account)}${row.role === 'admin' ? ' · 团队管理员' : ''}</small></span>
+        <span class="response-counts">
+          ${item.problemCount ? `<span>题目 ${row.completed.length} / ${item.problemCount}</span>` : ''}
+          ${item.questionCount ? `<span>问卷作答 ${Object.keys(row.answers).length} / ${item.questionCount}</span>` : ''}
+        </span>
+        <span class="status status-${status.id}"><i></i>${status.label}</span>${icon('chevron', 'response-chevron')}</summary>
+      <div class="response-details"></div>
+    </details>`).join('')}</div>
+    <p class="response-empty muted" role="status" hidden>该状态下暂无学员。</p>`);
+  dialog.classList.add('response-dialog');
+
+  $('select', dialog).addEventListener('change', event => {
+    const filter = event.target.value;
+    for (const detail of dialog.querySelectorAll('.response-member')) {
+      detail.hidden = filter !== 'all' && detail.dataset.status !== filter;
+    }
+    $('.response-empty', dialog).hidden = filter === 'all' || counts[filter] > 0;
+  });
+  dialog.addEventListener('toggle', event => {
+    const detail = event.target;
+    if (!detail.matches('.response-member[open]')) return;
+    const panel = $('.response-details', detail);
+    if (!panel.hasChildNodes()) panel.innerHTML = memberResponseDetails(item, members[Number(detail.dataset.responseIndex)].row);
+  }, true);
 }
 
 async function refreshSession(teamId) {
