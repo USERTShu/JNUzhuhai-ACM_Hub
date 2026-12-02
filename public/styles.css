@@ -336,3 +336,16 @@ dialog > p { margin-top: 10px; }
 .proof-paste { width: min(11rem, 100%); min-height: 38px; padding: 7px 9px; resize: none; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: .875rem; }
 .proof-paste[aria-busy="true"] { opacity: .6; }
 .survey-save { margin: 0; }
+
+.account-heading { flex-wrap: wrap; }
+.account-heading .search-box { width: min(100%, 235px); }
+.accounts-table-wrap { overflow-x: auto; }
+.accounts-table { width: 100%; border-collapse: collapse; text-align: left; }
+.accounts-table th, .accounts-table td { padding: 8px 10px; vertical-align: top; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.accounts-table th { white-space: nowrap; font-size: .875rem; color: var(--muted); }
+.accounts-table td { font-size: .9375rem; }
+#accounts-empty { margin-top: 12px; }
+.message-body { min-width: 0; overflow-wrap: anywhere; }
+.message-body p { white-space: pre-wrap; }
+.message-application { flex-wrap: wrap; }
+.message-application .attachment-name { flex: 1 1 145px; }

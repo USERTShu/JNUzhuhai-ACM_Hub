@@ -45,7 +45,7 @@ const taskCategories = ['基础算法', '动态规划', '图论', '数据结构'
 const resourceCategories = ['算法模板', '训练复盘', '入门指南', '训练资料', '其他'];
 const state = {
   user: null, teams: [], teamId: 0, documents: [], filter: 'all', query: '',
-  routeVersion: 0, detail: null, editor: null, selectedTeam: null, unread: 0,
+  routeVersion: 0, detail: null, editor: null, selectedTeam: null, unread: 0, pendingApplications: 0,
 };
 
 function taskStatus(item) {
@@ -123,13 +123,15 @@ function header(section) {
       <a href="/training" data-link ${section === 'training' ? 'aria-current="page"' : ''}>${icon('training')}训练</a>
       <a href="/resources" data-link ${section === 'resource' ? 'aria-current="page"' : ''}>${icon('resources')}资源</a>
       ${user ? `<a href="/teams" data-link ${section === 'teams' ? 'aria-current="page"' : ''}>${icon('teams')}团队</a>` : ''}
-      ${user ? `<a href="/messages" data-link ${section === 'messages' ? 'aria-current="page"' : ''}>消息<span id="unread">${state.unread || ''}</span></a>` : ''}
+      ${user ? `<a href="/messages" data-link ${section === 'messages' ? 'aria-current="page"' : ''}>消息<span id="unread">${messageBadge()}</span></a>` : ''}
     </nav>
     <div class="header-account">
       ${user ? `
         <button class="button button-outline team-picker" data-action="switch-team" title="切换当前团队">${icon('teams')}切换团队</button>
         <details class="profile"><summary><span class="avatar">${esc(Array.from(user.name).slice(-2).join(''))}</span><span class="profile-name"><span>${esc(user.name)}</span><small>${roleNames[accountRole]}</small></span>${icon('chevron', 'profile-chevron')}</summary>
-          <div class="profile-menu"><a href="/password" data-link>${icon('lock')}修改密码</a><button type="button" data-action="logout">${icon('logout')}退出登录</button></div>
+          <div class="profile-menu">
+            ${isGlobal() ? `<a href="/accounts" data-link>${icon('user')}注册账号</a>` : ''}
+            <a href="/password" data-link>${icon('lock')}修改密码</a><button type="button" data-action="logout">${icon('logout')}退出登录</button></div>
         </details>` : `<a class="button button-outline login-button" href="/login" data-link>${icon('user')}登录</a>`}
     </div>
   </div></header>`;
@@ -140,7 +142,7 @@ function footer() {
 }
 
 function frame(section, content) {
-  const activeSection = { training: '训练', resource: '资源', teams: '团队' }[section];
+  const activeSection = { training: '训练', resource: '资源', teams: '团队', messages: '消息', accounts: '注册账号' }[section];
   document.title = activeSection ? activeSection + ' · JNU珠海ACM基地' : 'JNU珠海ACM基地';
   app.innerHTML = `${header(section)}<main id="main" class="page">${content}</main>${footer()}`;
 }
@@ -735,11 +737,96 @@ async function showResponses(item) {
   }, true);
 }
 
+function accountsPage(accounts) {
+  frame('accounts', `<section class="document-section">
+    <div class="section-heading account-heading"><h1>已注册账号</h1>
+      <label class="search-box">${icon('search')}<span class="sr-only">搜索账号</span><input id="account-search" type="search" placeholder="搜索姓名或账号"></label>
+    </div>
+    <div class="accounts-table-wrap"><table class="accounts-table">
+      <thead><tr><th scope="col">姓名</th><th scope="col">账号</th><th scope="col">入学年份</th><th scope="col">身份</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <p class="muted" id="accounts-empty" hidden>没有匹配的账号。</p>
+  </section>`);
+  const table = $('.accounts-table tbody');
+  const search = $('#account-search');
+  function updateRows() {
+    const query = search.value.trim().toLowerCase();
+    const matches = accounts.filter(row => row.name.toLowerCase().includes(query) || row.account.toLowerCase().includes(query));
+    table.innerHTML = matches.map(row => `<tr><td>${esc(row.name)}</td><td>${esc(row.account)}</td>
+      <td>${row.enrollmentYear ?? '—'}</td><td>${row.role === 'backend' ? '后台' : '学生'}</td></tr>`).join('');
+    $('#accounts-empty').hidden = matches.length > 0;
+  }
+  search.addEventListener('input', updateRows);
+  updateRows();
+}
+
+function messageBadge() {
+  return (state.unread + state.pendingApplications) || '';
+}
+
+function updateMessageBadge() {
+  const badge = $('#unread');
+  if (badge) badge.textContent = messageBadge();
+}
+
+function messageComposer() {
+  const teams = state.teams.filter(team => team.role !== 'student');
+  if (!isGlobal() && !teams.length) return '';
+  return `<section class="document-section"><h2>发送消息</h2>
+    <form class="form-stack compact-form" data-form="send-message">
+      <label class="field"><span>发送对象</span><span class="select-field">
+        <select name="recipient" required>
+          <option value="">请选择</option>
+          ${isGlobal() ? '<option value="all">全员</option>' : ''}
+          ${teams.map(team => `<option value="${team.id}" ${!isGlobal() && team.id === state.teamId ? 'selected' : ''}>${esc(team.name)}</option>`).join('')}
+        </select>${icon('chevron')}
+      </span></label>
+      <label class="field"><span>消息内容</span><textarea name="text" rows="4" maxlength="4000" required></textarea></label>
+      <div class="form-error" role="alert" hidden></div>
+      <button class="button button-primary" type="submit">发送</button>
+    </form>
+  </section>`;
+}
+
+function messageInbox(rows, applications) {
+  const pending = applications.length ? `<section class="document-section"><h2>入队申请</h2>
+    ${applications.map(person => `<article class="member-row message-application">
+      <div class="attachment-name"><strong>${esc(person.name)}</strong><small>${esc(person.account)} · 申请加入「${esc(person.teamName)}」</small></div>
+      <button class="button button-outline" data-action="review" data-team-id="${person.teamId}" data-id="${person.id}" data-decision="approve">通过</button>
+      <button class="button button-quiet" data-action="review" data-team-id="${person.teamId}" data-id="${person.id}" data-decision="reject">拒绝</button>
+    </article>`).join('')}</section>` : '';
+  const messages = rows.length ? `<section class="document-section"><h2>通知</h2>
+    ${rows.map(row => {
+      const time = new Date(row.created_at.replace(' ', 'T') + 'Z').toLocaleString('zh-CN', { timeZone: localZone });
+      return `<article class="member-row"><div class="message-body"><p>${esc(row.message)}</p><time class="muted" datetime="${esc(row.created_at.replace(' ', 'T') + 'Z')}">${time}</time></div></article>`;
+    }).join('')}</section>` : '';
+  return pending + messages || '<section class="document-section"><p class="muted">暂无消息。</p></section>';
+}
+
+let inboxVersion = 0;
+async function refreshInbox() {
+  const container = $('#message-inbox');
+  if (!container) return;
+  const version = ++inboxVersion;
+  const [rows, applications] = await Promise.all([api('/api/notices'), api('/api/applications')]);
+  if (!container.isConnected || version !== inboxVersion) return;
+  if (rows.some(row => !row.seen)) {
+    await api('/api/notices/read', { method: 'POST', body: { through: rows[0].id } });
+  }
+  if (!container.isConnected || version !== inboxVersion) return;
+  state.unread = 0;
+  state.pendingApplications = applications.length;
+  updateMessageBadge();
+  container.innerHTML = messageInbox(rows, applications);
+}
+
 async function refreshSession(teamId) {
   const session = await api('/api/session');
   state.user = session.user;
   state.teams = session.teams;
   state.unread = session.unread || 0;
+  state.pendingApplications = session.pendingApplications || 0;
   teamId ??= session.user ? Number(localStorage.getItem('acm.team.' + session.user.id)) : 0;
   state.teamId = session.teams.find(team => team.id === teamId)?.id || session.teams[0]?.id || 0;
   if (session.user) localStorage.setItem('acm.team.' + session.user.id,state.teamId);
@@ -772,16 +859,22 @@ async function render() {
       if (!state.user) return go('/login', { replace: true });
       return passwordPage();
     }
+    if (area === 'accounts') {
+      if (!state.user) return go('/login?next=/accounts', { replace: true });
+      const accounts = await api('/api/accounts');
+      if (isCurrent()) accountsPage(accounts);
+      return;
+    }
     if (['teams','join','messages'].includes(area)) {
       if (!state.user) return go('/login?next=' + encodeURIComponent(location.pathname), {replace:true});
       if (area === 'join' && /^[a-f0-9]{48}$/.test(id)) return go('/teams?code=' + id, {replace:true});
       if (area === 'messages') {
-        const rows = await api('/api/notices');
+        await refreshSession();
         if (!isCurrent()) return;
-        if (rows.some(row => !row.seen)) await api('/api/notices/read',{method:'POST',body:{through:rows[0].id}});
-        if (!isCurrent()) return;
-        state.unread=0;
-        frame('messages',`<section class="document-section"><h1>消息</h1>${rows.map(row => `<article class="member-row"><div><strong>${esc(row.message)}</strong><small class="muted"> · ${new Date(row.created_at.replace(' ','T')+'Z').toLocaleString('zh-CN')}</small></div></article>`).join('') || '<p>暂无消息。</p>'}</section>`);
+        if (!state.user) return go('/login?next=/messages', { replace: true });
+        frame('messages', `<div class="document-page"><header class="simple-heading"><h1>消息</h1></header>
+          ${messageComposer()}<div id="message-inbox" class="document-page"><p class="muted">加载中…</p></div></div>`);
+        await refreshInbox();
         return;
       }
       await refreshSession(id ? Number(id) : undefined);
@@ -851,7 +944,7 @@ async function submitForm(form) {
       await api('/api/login', { method: 'POST', body: data });
       await refreshSession();
       const next = new URLSearchParams(location.search).get('next');
-      await go(/^(?:\/(training|resources)\/\d+(?:\/edit)?|\/join\/[a-f0-9]{48}|\/teams|\/messages)$/.test(next) ? next : homePath(), { replace: true });
+      await go(/^(?:\/(training|resources)\/\d+(?:\/edit)?|\/join\/[a-f0-9]{48}|\/teams|\/messages|\/accounts)$/.test(next) ? next : homePath(), { replace: true });
       noticeText('已登录');
     } else if (action === 'register') {
       await api('/api/register', { method: 'POST', body: { ...data, role: 'student' } });
@@ -889,6 +982,12 @@ async function submitForm(form) {
       await api(`/api/files/${item.id}?name=${encodeURIComponent(file.name)}`, { method: 'POST', file });
       if (state.detail === item) await render();
       noticeText('附件已上传');
+    } else if (action === 'send-message') {
+      const scope = data.recipient === 'all' ? 'all' : 'team';
+      await api('/api/notices', { method: 'POST', body: { scope, teamId: data.recipient, text: data.text } });
+      form.elements.text.value = '';
+      noticeText('消息已发送');
+      await refreshInbox().catch(() => {});
     } else if (action === 'join-team') {
       const feedback = $('[data-join-result]', form);
       feedback.hidden = true;
@@ -986,8 +1085,10 @@ async function buttonAction(button) {
   } else if (action === 'review') {
     const ids = id ? [Number(id)] : [...document.querySelectorAll('[name="applicant"]:checked')].map(field => Number(field.value));
     if (!ids.length) throw new Error('请选择要审批的申请。');
-    const {full} = await api(`/api/teams/${state.selectedTeam}/applications`,{method:'POST',body:{ids,decision:button.dataset.decision}});
-    await render();
+    const teamId = button.dataset.teamId || state.selectedTeam;
+    const { full } = await api(`/api/teams/${teamId}/applications`, { method: 'POST', body: { ids, decision: button.dataset.decision } });
+    if (button.dataset.teamId) await refreshInbox();
+    else await render();
     noticeText(full.length ? `${full.length} 人已达团队上限，其申请仍待审批。` : '审批已保存');
   } else if (action === 'leave-team') {
     await api(`/api/teams/${state.selectedTeam}/leave`,{method:'POST',body:{}});
@@ -1181,12 +1282,15 @@ window.addEventListener('popstate', () => {
 });
 async function updateUnread() {
   if (!state.user || document.hidden) return;
+  const version = inboxVersion;
   try {
     const session = await api('/api/session');
-    if (state.user?.id !== session.user?.id) return;
-    state.unread = session.unread;
-    const badge = $('#unread');
-    if (badge) badge.textContent = state.unread || '';
+    if (state.user?.id !== session.user?.id || version !== inboxVersion) return;
+    const inboxChanged = session.unread > 0 || session.pendingApplications !== state.pendingApplications;
+    state.unread = session.unread || 0;
+    state.pendingApplications = session.pendingApplications || 0;
+    updateMessageBadge();
+    if (inboxChanged) await refreshInbox();
   } catch { /* The next refresh retries when the service is available. */ }
 }
 window.addEventListener('focus', updateUnread);

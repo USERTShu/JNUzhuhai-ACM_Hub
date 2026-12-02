@@ -30,6 +30,7 @@ for (const name of Object.keys(mimeTypes)) {
     if (name !== 'hero.webp' || error.code !== 'ENOENT') throw error;
   }
 }
+const maxAccounts = 1000;
 const maxUpload = 20 * 1024 * 1024;
 const localZone = 'Asia/Shanghai';
 const privileged = user => user?.role === 'backend';
@@ -156,18 +157,17 @@ async function authenticate(req, res, path) {
     if (!Number.isInteger(enrollmentYear) || enrollmentYear < 1950 || enrollmentYear > nowYear() + 1) {
       fail(400, '请输入有效的入学年份。');
     }
-    if (db.prepare('SELECT 1 FROM users WHERE account = ?').get(account)) fail(409, '该学号已注册。');
+    const exists = db.prepare('SELECT 1 FROM users WHERE account = ?');
+    if (exists.get(account)) fail(409, '该学号已注册。');
     const password = await hashPassword(passwordField(data.password));
-    try {
-      transaction(() => {
-        db.prepare("INSERT INTO users (account, name, enrollment_year, password, role) VALUES (?, ?, ?, ?, 'student')")
-          .run(account, name, enrollmentYear, password);
-
-      });
-    } catch (error) {
-      if (db.prepare('SELECT 1 FROM users WHERE account = ?').get(account)) fail(409, '该学号已注册。');
-      throw error;
-    }
+    transaction(() => {
+      if (exists.get(account)) fail(409, '该学号已注册。');
+      if (db.prepare('SELECT count(*) AS total FROM users').get().total >= maxAccounts) {
+        fail(409, '暂时无法注册，请联系管理员。');
+      }
+      db.prepare("INSERT INTO users (account, name, enrollment_year, password, role) VALUES (?, ?, ?, ?, 'student')")
+        .run(account, name, enrollmentYear, password);
+    });
     return json(res, { registered: true }, 201);
   }
 
@@ -687,12 +687,51 @@ async function filesRoute(req, res, user, url) {
   fail(405, '不支持此请求方法。');
 }
 
+const applicationScope = `
+  WHERE ? OR a.team_id IN (SELECT team_id FROM membership WHERE user_id = ? AND role = 'admin')
+`;
+const visibleApplications = db.prepare(`
+  SELECT a.team_id AS teamId, t.name AS teamName, u.id, u.name, u.account
+  FROM applications a
+  JOIN teams t ON t.id = a.team_id
+  JOIN users u ON u.id = a.user_id
+  ${applicationScope}
+  ORDER BY a.rowid DESC
+`);
+const applicationCount = db.prepare(`SELECT count(*) AS total FROM applications a ${applicationScope}`);
+
+async function sendNotice(req, res, user) {
+  const data = await readJson(req);
+  const text = textField(data.text, '消息', 4000);
+  transaction(() => {
+    if (data.scope === 'all') {
+      if (!privileged(user)) fail(403, '需要后台账号权限。');
+      announce(`全员消息 · ${user.name}\n${text}`);
+    } else if (data.scope === 'team') {
+      const team = teamAccess(user, positiveId(data.teamId));
+      if (!team.canManage) fail(403, '需要团队管理员权限。');
+      db.prepare('INSERT INTO notices(user_id, message) SELECT user_id, ? FROM membership WHERE team_id = ?')
+        .run(`「${team.name}」团队消息 · ${user.name}\n${text}`, team.id);
+    } else {
+      fail(400, '请选择发送对象。');
+    }
+  });
+  return json(res, { sent: true }, 201);
+}
+
 async function api(req, res, url) {
   const path = url.pathname;
   if (!['GET', 'HEAD'].includes(req.method)) assertSameOrigin(req);
   if (['/api/login', '/api/register'].includes(path) && req.method === 'POST') return authenticate(req, res, path);
   const user = currentUser(req);
-  if (path === '/api/session' && req.method === 'GET') return json(res, { user, teams: user ? teamsFor(user) : [], unread: user ? db.prepare('SELECT count(*) AS n FROM notices WHERE user_id=? AND seen=0').get(user.id).n : 0 });
+  if (path === '/api/session' && req.method === 'GET') {
+    return json(res, {
+      user,
+      teams: user ? teamsFor(user) : [],
+      unread: user ? db.prepare('SELECT count(*) AS n FROM notices WHERE user_id=? AND seen=0').get(user.id).n : 0,
+      pendingApplications: user ? applicationCount.get(Number(privileged(user)), user.id).total : 0,
+    });
+  }
   if (path === '/api/logout' && req.method === 'POST') {
     const token = tokenFrom(req);
     if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sessionHash(token));
@@ -708,6 +747,14 @@ async function api(req, res, url) {
   if (legacyCode && ['GET', 'POST'].includes(req.method)) {
     return applyWithCode(res, user, legacyCode, req.method === 'GET');
   }
+  if (path === '/api/accounts' && req.method === 'GET') {
+    if (!privileged(user)) fail(403, '需要后台账号权限。');
+    return json(res, db.prepare('SELECT account, name, enrollment_year AS enrollmentYear, role FROM users ORDER BY id DESC').all());
+  }
+  if (path === '/api/applications' && req.method === 'GET') {
+    return json(res, visibleApplications.all(Number(privileged(user)), user.id));
+  }
+  if (path === '/api/notices' && req.method === 'POST') return sendNotice(req, res, user);
   if (path === '/api/notices' && req.method === 'GET') {
     return json(res,db.prepare('SELECT id,message,seen,created_at FROM notices WHERE user_id=? ORDER BY id DESC').all(user.id));
   }
@@ -756,7 +803,7 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
       return res.end(process.env.ACM_READY_TOKEN || 'ok');
     }
-    const appRoute = /^(?:\/$|\/(?:training|resources|login|register|teams|password|join|messages)(?:\/(?:new|[a-z0-9-]+)(?:\/edit)?)?\/?$)/.test(url.pathname);
+    const appRoute = /^(?:\/$|\/(?:training|resources|login|register|teams|password|join|messages|accounts)(?:\/(?:new|[a-z0-9-]+)(?:\/edit)?)?\/?$)/.test(url.pathname);
     const file = appRoute ? 'index.html' : url.pathname.slice(1);
     if (!publicFiles.has(file)) fail(404, '找不到这个页面。');
     res.writeHead(200, {
