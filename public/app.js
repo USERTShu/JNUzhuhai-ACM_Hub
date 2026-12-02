@@ -298,14 +298,25 @@ function textBlock(block, attachments = []) {
   return `<section class="document-section text-section">${block.title ? `<h2>${esc(block.title)}</h2>` : ''}<div class="rich-text">${content.join('')}</div></section>`;
 }
 
+function blockProgress(block, progress) {
+  const total = (block.problems || block.questions).length;
+  const done = block.type === 'problems'
+    ? block.problems.filter(problem => progress.completed.includes(problem.id)).length
+    : block.questions.filter(question => Object.hasOwn(progress.answers, question.id)).length;
+  const status = done === total ? 'done' : done ? 'active' : 'pending';
+  const label = { done: '已完成', active: '进行中', pending: '未完成' }[status];
+  return `<span class="status status-${status}">${label}</span> <span>${done} / ${total}</span>`;
+}
+
 function problemBlock(block, item, sample) {
   return `<section class="document-section" aria-labelledby="section-${block.id}">
-    <div class="block-heading"><span class="stat-icon tone-violet">${icon('list')}</span><h2 id="section-${block.id}">${esc(block.title)}</h2><span class="block-count" data-problem-count="${block.id}">${block.problems.filter(problem => item.progress.completed.includes(problem.id)).length} / ${block.problems.length} 已完成</span></div>
-    ${sample ? '' : '<p class="muted">每道题请上传本人通过该题的评测截图，再勾选完成。支持 PNG、JPEG 和 WebP，最大 8 MB。</p>'}
+    <div class="block-heading"><span class="stat-icon tone-violet">${icon('list')}</span><h2 id="section-${block.id}">${esc(block.title)}</h2><span class="block-count" data-block-progress="${block.id}" aria-live="polite">${blockProgress(block, item.progress)}</span></div>
+    ${sample ? '' : '<p class="muted">粘贴本人通过该题的评测截图后，勾选完成。</p>'}
     <div class="problem-list">${block.problems.map(problem => `<div class="problem-row">
       <label><input type="checkbox" data-problem="${problem.id}" ${item.progress.completed.includes(problem.id) ? 'checked' : ''} ${sample || !item.proofs?.includes(problem.id) ? 'disabled' : ''}><span>${esc(problem.label)}</span></label>
-      ${!sample ? `<label class="proof-upload">上传截图<input type="file" data-proof="${problem.id}" aria-label="${esc(problem.label)}的通过截图" accept="image/png,image/jpeg,image/webp"></label>
-        ${item.proofs.includes(problem.id) ? `<a class="text-link" href="/api/proofs/${item.id}/${problem.id}" target="_blank" rel="noopener">查看截图</a>` : ''}` : ''}
+      ${!sample ? `<textarea class="proof-paste" rows="1" data-proof="${problem.id}" aria-label="${esc(problem.label)}的通过截图"
+        placeholder="${item.proofs.includes(problem.id) ? '粘贴新截图以替换' : '在此粘贴截图'}"></textarea>
+        <a class="text-link" href="/api/proofs/${item.id}/${problem.id}" target="_blank" rel="noopener" ${item.proofs.includes(problem.id) ? '' : 'hidden'}>查看截图</a>` : ''}
       ${problem.url ? `<a class="text-link" href="${esc(problem.url)}" target="_blank" rel="noopener noreferrer">打开题目 ${icon('external')}</a>` : ''}
     </div>`).join('')}</div>
   </section>`;
@@ -313,19 +324,17 @@ function problemBlock(block, item, sample) {
 
 function surveyBlock(block, item, sample) {
   const questions = block.questions.map(question => {
-    const value = item.progress.answers[question.id] || '';
+    const value = Object.hasOwn(item.progress.answers, question.id) ? item.progress.answers[question.id] : '';
     return `<label class="field"><span>${esc(question.label)}</span>
-      ${question.options.length ? `<span class="select-field"><select name="${question.id}" required ${sample ? 'disabled' : ''}>
-        <option value="">请选择</option>${question.options.map(option => `<option ${option === value ? 'selected' : ''}>${esc(option)}</option>`).join('')}
-      </select>${icon('chevron')}</span>` : `<textarea name="${question.id}" required maxlength="4000" rows="3" placeholder="填写你的回答" ${sample ? 'disabled' : ''}>${esc(value)}</textarea>`}
+      ${question.options.length ? `<span class="select-field"><select name="${question.id}" ${sample ? 'disabled' : ''}>
+        <option value="">请选择</option>${question.options.map(option => `<option value="${esc(option)}" ${option === value ? 'selected' : ''}>${esc(option)}</option>`).join('')}
+      </select>${icon('chevron')}</span>` : `<textarea name="${question.id}" aria-label="${esc(question.label)}" maxlength="4000" rows="3" placeholder="填写你的回答" ${sample ? 'disabled' : ''}>${esc(value)}</textarea>`}
     </label>`;
   }).join('');
-  const submitted = block.questions.every(question => item.progress.answers[question.id]);
   return `<section class="document-section" aria-labelledby="section-${block.id}">
-    <div class="block-heading"><span class="stat-icon tone-orange">${icon('feedback')}</span><h2 id="section-${block.id}">${esc(block.title)}</h2></div>
-    <form class="form-stack survey-form" data-form="survey" data-id="${block.id}">${questions}
-      <div class="form-error" role="alert" hidden></div>
-      <div class="form-actions"><button type="submit" class="button button-outline" ${sample ? 'disabled' : ''}>${submitted ? '更新问卷' : '提交问卷'}</button></div>
+    <div class="block-heading"><span class="stat-icon tone-orange">${icon('feedback')}</span><h2 id="section-${block.id}">${esc(block.title)}</h2><span class="block-count" data-block-progress="${block.id}" aria-live="polite">${blockProgress(block, item.progress)}</span></div>
+    <form class="form-stack survey-form" data-survey="${block.id}">${questions}
+      ${sample ? '' : '<p class="muted survey-save" role="status">作答后自动保存</p><button type="submit" class="button button-outline" hidden>重试保存</button>'}
     </form>
   </section>`;
 }
@@ -358,7 +367,7 @@ function detailPage(item) {
     ${backLink(pathFor(item.kind), training ? '返回训练任务' : '返回资源目录')}
     <header class="document-header">
       <div><div class="task-tags"><span class="category tone-${categoryTone(item.category)}">${esc(item.category)}</span>
-        ${status ? `<span id="document-status" class="status status-${status.id}"><i></i>${status.label}</span>` : ''}
+        ${status ? `<span id="document-status" aria-live="polite" class="status status-${status.id}"><i></i>${status.label}</span>` : ''}
         ${sample ? '<span class="demo-label">示例</span>' : ''}</div>
         <h1>${esc(item.title)}</h1>
         ${item.summary ? `<p>${esc(item.summary)}</p>` : ''}
@@ -375,11 +384,7 @@ function detailPage(item) {
       return textBlock(block, item.kind === 'resource' ? item.attachments : []);
     }).join('')}
     ${!training && !sample ? attachmentBlock(item) : ''}
-    ${training ? `<div class="document-end">
-      ${sample ? '<a href="/login" data-link class="button button-primary">登录查看团队任务</a>' :
-        `<button class="button button-primary" id="finish-button" type="button" data-action="finish" ${item.progress.finished || !item.progress.canFinish ? 'disabled' : ''}>${icon('check')}${item.progress.finished ? '已完成' : '标记任务完成'}</button>
-        <span class="muted" id="finish-hint" ${item.progress.canFinish ? 'hidden' : ''}>完成题单和问卷后可标记任务完成。</span>`}
-    </div>` : ''}
+    ${training && sample ? '<div class="document-end"><a href="/login" data-link class="button button-primary">登录查看团队任务</a></div>' : ''}
   </div>`);
 }
 
@@ -390,15 +395,87 @@ function updateProgressView(progress) {
   const badge = $('#document-status');
   badge.className = `status status-${status.id}`;
   badge.innerHTML = `<i></i>${status.label}`;
-  for (const section of item.blocks.filter(block => block.type === 'problems')) {
-    const checked = section.problems.filter(problem => progress.completed.includes(problem.id)).length;
-    $(`[data-problem-count="${section.id}"]`).textContent = `${checked} / ${section.problems.length} 已完成`;
-    for (const problem of section.problems) $(`[data-problem="${problem.id}"]`).checked = progress.completed.includes(problem.id);
+  for (const block of item.blocks) {
+    if (block.type === 'text') continue;
+    $(`[data-block-progress="${block.id}"]`).innerHTML = blockProgress(block, progress);
+    for (const problem of block.problems || []) {
+      $(`[data-problem="${problem.id}"]`).checked = progress.completed.includes(problem.id);
+    }
   }
-  const finish = $('#finish-button');
-  finish.disabled = progress.finished || !progress.canFinish;
-  finish.innerHTML = `${icon('check')}${progress.finished ? '已完成' : '标记任务完成'}`;
-  $('#finish-hint').hidden = progress.canFinish;
+}
+
+const progressRequests = new WeakMap();
+function saveTrainingProgress(item, change) {
+  const previous = progressRequests.get(item) || Promise.resolve();
+  const save = previous.catch(() => {}).then(async () => {
+    const progress = await api(`/api/documents/${item.id}/progress`, { method: 'POST', body: change });
+    if (state.detail === item) updateProgressView(progress);
+  });
+  progressRequests.set(item, save);
+  return save;
+}
+
+const surveyEdits = new WeakMap();
+async function saveSurvey(form, draft) {
+  clearTimeout(draft.timer);
+  draft.timer = undefined;
+  if (draft.saving || !Object.keys(draft.answers).length) return;
+  const answers = draft.answers;
+  draft.answers = {};
+  draft.saving = true;
+
+  const status = $('.survey-save', form);
+  const retry = $('button', form);
+  retry.hidden = true;
+  status.textContent = '保存中…';
+  try {
+    await saveTrainingProgress(draft.item, { action: 'survey', id: form.dataset.survey, answers });
+    status.textContent = '已保存';
+    if (Object.keys(draft.answers).length) {
+      draft.saving = false;
+      void saveSurvey(form, draft);
+      return;
+    }
+  } catch (error) {
+    draft.answers = { ...answers, ...draft.answers };
+    status.textContent = error.message;
+    retry.hidden = false;
+  }
+  draft.saving = false;
+}
+
+async function uploadProof(field, item, file) {
+  const previousPlaceholder = field.placeholder;
+  field.placeholder = '保存截图中…';
+  field.setAttribute('aria-busy', 'true');
+  try {
+    if (file.size > 8 * 1024 * 1024) throw new Error('截图不能超过 8 MB。');
+    const image = new Image();
+    const url = URL.createObjectURL(file);
+    try {
+      image.src = url;
+      await image.decode();
+    } catch {
+      throw new Error('无法读取图片，请重新粘贴截图。');
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+
+    const problem = field.dataset.proof;
+    await api(`/api/proofs/${item.id}/${problem}`, { method: 'POST', file });
+    if (state.detail !== item) return;
+    if (!item.proofs.includes(problem)) item.proofs.push(problem);
+    const row = field.closest('.problem-row');
+    row.querySelector('[data-problem]').disabled = false;
+    row.querySelector('a[href^="/api/proofs/"]').hidden = false;
+    field.placeholder = '粘贴新截图以替换';
+    noticeText('截图已保存');
+  } catch (error) {
+    field.placeholder = previousPlaceholder;
+    if (state.detail === item) noticeText(error.message, true);
+  } finally {
+    field.removeAttribute('aria-busy');
+  }
 }
 
 function newId() {
@@ -594,7 +671,7 @@ async function showResponses(item) {
   showDialog('训练记录', rows.length ? `<div class="response-list">${rows.map(row => `<article>
     <h3>${esc(row.name)} <small>${esc(row.account)}</small></h3><p>${row.finished ? '已完成' : '进行中'} · ${row.completed.length} / ${item.problemCount} 道题</p>
     ${item.blocks.flatMap(block => block.problems || []).filter(problem => row.proofs.includes(problem.id)).map(problem => `<p><a class="text-link" href="/api/proofs/${item.id}/${problem.id}/${row.userId}" target="_blank" rel="noopener">${esc(problem.label)} · 查看通过截图</a></p>`).join('')}
-    ${questions.filter(question => row.answers[question.id]).map(question => `<dl><dt>${esc(question.label)}</dt><dd>${esc(row.answers[question.id])}</dd></dl>`).join('')}
+    ${questions.filter(question => Object.hasOwn(row.answers, question.id)).map(question => `<dl><dt>${esc(question.label)}</dt><dd>${esc(row.answers[question.id])}</dd></dl>`).join('')}
   </article>`).join('')}</div>` : '<p class="muted">暂时没有训练记录。</p>');
 }
 
@@ -745,14 +822,6 @@ async function submitForm(form) {
       const saved = await api(draft.id ? `/api/documents/${draft.id}` : '/api/documents', options);
       await go(docPath({ ...draft, id: draft.id || saved.id }));
       noticeText(draft.id ? '修改已保存' : draft.kind === 'training' ? '训练任务已发布' : '资源已保存');
-    } else if (action === 'survey') {
-      const item = state.detail;
-      const progress = await api(`/api/documents/${item.id}/progress`, { method: 'POST', body: { action: 'survey', id, answers: data } });
-      if (state.detail === item) {
-        updateProgressView(progress);
-        submit.textContent = '更新问卷';
-      }
-      noticeText('问卷已提交');
     } else if (action === 'upload') {
       const item = state.detail;
       const file = data.files;
@@ -874,17 +943,6 @@ async function buttonAction(button) {
     noticeText('已退出登录');
   } else if (['add-block', 'remove-block', 'move-block', 'add-row', 'remove-row'].includes(action)) {
     handleEditorAction(action, button.dataset);
-  } else if (action === 'finish') {
-    const item = state.detail;
-    button.disabled = true;
-    try {
-      const progress = await api(`/api/documents/${item.id}/progress`, { method: 'POST', body: { action: 'finish' } });
-      if (state.detail === item) updateProgressView(progress);
-      noticeText('训练任务已完成');
-    } catch (error) {
-      button.disabled = false;
-      throw error;
-    }
   } else if (action === 'responses') {
     await showResponses(state.detail);
   } else if (action === 'close-dialog') {
@@ -942,6 +1000,13 @@ document.addEventListener('click', event => {
 });
 
 document.addEventListener('submit', event => {
+  const survey = event.target.closest('[data-survey]');
+  if (survey) {
+    event.preventDefault();
+    const draft = surveyEdits.get(survey);
+    if (draft) void saveSurvey(survey, draft);
+    return;
+  }
   const form = event.target.closest('[data-form]');
   if (!form) return;
   event.preventDefault();
@@ -950,8 +1015,21 @@ document.addEventListener('submit', event => {
   submitForm(form).finally(() => { delete form.dataset.pending; });
 });
 
+function queueSurveyAnswer(field) {
+  const form = field.closest('[data-survey]');
+  if (!form || !state.detail) return;
+  const draft = surveyEdits.get(form) || { item: state.detail, answers: {} };
+  draft.answers[field.name] = field.value;
+  surveyEdits.set(form, draft);
+  clearTimeout(draft.timer);
+  draft.timer = setTimeout(() => saveSurvey(form, draft), 400);
+}
+
+document.addEventListener('compositionend', event => queueSurveyAnswer(event.target));
+
 document.addEventListener('input', event => {
   const field = event.target;
+  if (!event.isComposing) queueSurveyAnswer(field);
   if (field.id === 'catalog-search') {
     state.query = field.value;
     catalogResults(location.pathname.startsWith('/resources') ? 'resource' : 'training');
@@ -962,6 +1040,32 @@ document.addEventListener('input', event => {
     const target = keys.reduce((object, key) => object[key], state.editor);
     target[property] = 'lines' in field.dataset ? field.value.split('\n') : field.value;
   }
+});
+
+document.addEventListener('beforeinput', event => {
+  if (event.target.matches('[data-proof]')) event.preventDefault();
+});
+
+document.addEventListener('paste', event => {
+  const field = event.target;
+  if (!field.matches('[data-proof]') || !state.detail) return;
+  event.preventDefault();
+  if (field.hasAttribute('aria-busy')) return;
+  const clipboard = event.clipboardData;
+  const file = Array.from(clipboard?.files || []).find(entry => !entry.type || entry.type.startsWith('image/'))
+    || Array.from(clipboard?.items || [])
+    .find(entry => entry.kind === 'file' && entry.type.startsWith('image/'))?.getAsFile();
+  if (!file) {
+    noticeText('请粘贴截图图片。', true);
+    return;
+  }
+  void uploadProof(field, state.detail, file);
+});
+
+document.addEventListener('focusout', event => {
+  const survey = event.target.closest('[data-survey]');
+  const draft = surveyEdits.get(survey);
+  if (draft?.timer) void saveSurvey(survey, draft);
 });
 
 document.addEventListener('change', async event => {
@@ -980,47 +1084,12 @@ document.addEventListener('change', async event => {
     for (const file of files) draft.pendingFiles.push({ key: newId(), file });
     renderEditorFiles();
   }
-  if (field.dataset.proof && field.files[0]) {
-    const file = field.files[0];
-    const item = state.detail;
-    field.disabled = true;
-    try {
-      if (file.size > 8*1024*1024) throw new Error('截图不能超过 8 MB。');
-      const preview = new Image();
-      const previewUrl = URL.createObjectURL(file);
-      try {
-        preview.src = previewUrl;
-        await preview.decode();
-      } catch {
-        throw new Error('无法读取图片，请重新选择截图。');
-      } finally {
-        URL.revokeObjectURL(previewUrl);
-      }
-      await api(`/api/proofs/${item.id}/${field.dataset.proof}`,{method:'POST',file});
-      if (state.detail === item) {
-        if (!item.proofs.includes(field.dataset.proof)) item.proofs.push(field.dataset.proof);
-        const row = field.closest('.problem-row');
-        row.querySelector('[data-problem]').disabled = false;
-        if (!row.querySelector('a[href^="/api/proofs/"]')) {
-          const link=document.createElement('a');
-          link.className='text-link'; link.textContent='查看截图'; link.target='_blank'; link.rel='noopener';
-          link.href=`/api/proofs/${item.id}/${field.dataset.proof}`;
-          field.parentElement.after(link);
-        }
-      }
-      noticeText('截图已保存，可勾选完成');
-    } catch (error) { noticeText(error.message,true); }
-    finally { field.disabled=false; field.value=''; }
-  }
   if (field.dataset.problem && state.detail) {
     const item = state.detail;
     const controls = [...document.querySelectorAll('[data-problem]')];
     controls.forEach(input => { input.disabled = true; });
     try {
-      const progress = await api(`/api/documents/${item.id}/progress`, {
-        method: 'POST', body: { action: 'problem', id: field.dataset.problem, checked: field.checked },
-      });
-      if (state.detail === item) updateProgressView(progress);
+      await saveTrainingProgress(item, { action: 'problem', id: field.dataset.problem, checked: field.checked });
     } catch (error) {
       field.checked = !field.checked;
       noticeText(error.message, true);

@@ -270,11 +270,11 @@ function readProgress(blocks, row, proofs) {
   const savedAnswers = JSON.parse(row?.answers || '{}');
   const answers = Object.fromEntries(questions.filter(question => {
     const answer = savedAnswers[question.id];
-    return typeof answer === 'string' && answer && (!question.options.length || question.options.includes(answer));
+    return typeof answer === 'string' && answer.trim() && (!question.options.length || question.options.includes(answer));
   }).map(question => [question.id, savedAnswers[question.id]]));
-  const canFinish = completed.length === problems.length && Object.keys(answers).length === questions.length;
-  const finished = Boolean(row?.finished && canFinish);
-  return { completed, answers, finished, canFinish, started: Boolean(completed.length || Object.keys(answers).length) };
+  const answeredCount = Object.keys(answers).length;
+  const finished = completed.length === problems.length && answeredCount === questions.length;
+  return { completed, answers, finished, started: Boolean(completed.length || answeredCount) };
 }
 
 function serializeDocument(row, detail = false) {
@@ -284,7 +284,9 @@ function serializeDocument(row, detail = false) {
     id: row.id, teamId: row.team_id, kind: row.kind, title: row.title, summary: row.summary,
     category: row.category, dueDate: row.due_date, createdAt: row.created_at, updatedAt: row.updated_at,
     problemCount: problems.length, questionCount: questions.length,
-    progress: readProgress(blocks, row, row.user_id ? proofIds(row.id,row.user_id) : []),
+    progress: row.kind === 'training'
+      ? readProgress(blocks, row, row.user_id ? proofIds(row.id, row.user_id) : [])
+      : { completed: [], answers: {}, finished: false, started: false },
   };
   if (detail) {
     item.blocks = blocks;
@@ -294,7 +296,7 @@ function serializeDocument(row, detail = false) {
 }
 
 const documentList = db.prepare(`
-  SELECT documents.*, progress.user_id, progress.completed, progress.answers, progress.finished
+  SELECT documents.*, progress.user_id, progress.completed, progress.answers
   FROM documents LEFT JOIN progress ON progress.document_id = documents.id AND progress.user_id = ?
   WHERE documents.team_id = ? ORDER BY documents.created_at DESC, documents.id DESC
 `);
@@ -322,21 +324,20 @@ async function updateProgress(req, res, user, document) {
       state.completed = Array.from(completed);
     } else if (data.action === 'survey') {
       const section = blocks.find(block => block.id === data.id && block.type === 'survey');
-      if (!section || !data.answers || typeof data.answers !== 'object') fail(400, '问卷无效。');
+      if (!section || !data.answers || typeof data.answers !== 'object' || Array.isArray(data.answers)) fail(400, '问卷无效。');
       for (const question of section.questions) {
-        const answer = textField(data.answers[question.id], '答案', 4000);
-        if (question.options.length && !question.options.includes(answer)) fail(400, '请选择有效答案。');
-        state.answers[question.id] = answer;
+        if (!Object.hasOwn(data.answers, question.id)) continue;
+        const answer = textField(data.answers[question.id], '答案', 4000, false);
+        if (answer && question.options.length && !question.options.includes(answer)) fail(400, '请选择有效答案。');
+        if (answer) state.answers[question.id] = answer;
+        else delete state.answers[question.id];
       }
-    } else if (data.action === 'finish') {
-      if (!state.canFinish) fail(400, '请先完成题目并提交问卷。');
-      state.finished = true;
     } else {
       fail(400, '无效的训练操作。');
     }
 
     const progress = readProgress(blocks, {
-      completed: JSON.stringify(state.completed), answers: JSON.stringify(state.answers), finished: state.finished,
+      completed: JSON.stringify(state.completed), answers: JSON.stringify(state.answers),
     }, proofs);
     db.prepare(`
       INSERT INTO progress (document_id, user_id, completed, answers, finished) VALUES (?, ?, ?, ?, ?)

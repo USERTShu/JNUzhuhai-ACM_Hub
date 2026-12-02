@@ -1,5 +1,5 @@
 const progress = (completed = [], finished = false) => ({
-  completed, answers: {}, finished, canFinish: finished, started: Boolean(completed.length),
+  completed, answers: {}, finished, started: Boolean(completed.length),
 });
 const problem = (id, label, url) => ({ id, label, url });
 const training = (id, title, summary, category, dueDate, blocks, state) => ({

@@ -204,7 +204,7 @@ h1, h2, h3 { line-height: 1.3; overflow-wrap: anywhere; }
 .detail-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 3px; justify-content: flex-end; flex: 0 0 auto; }
 .document-section > h2, .block-heading h2, .editor-section h2 { font-size: 1.2rem; }
 .block-heading { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
-.block-count { margin-left: auto; font-size: .875rem; color: var(--muted); white-space: nowrap; }
+.block-count { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; font-size: .875rem; color: var(--muted); white-space: nowrap; }
 .rich-text { white-space: pre-wrap; overflow-wrap: anywhere; color: #344158; }
 .text-section h2 { margin-bottom: 9px; }
 .problem-list, .attachment-list, .member-list { display: grid; }
@@ -307,10 +307,11 @@ dialog > p { margin-top: 10px; }
 }
 
 .problem-row { flex-wrap: wrap; }
-.problem-row .proof-upload { flex: none; position: relative; color: var(--accent-text); font-size: .875rem; font-weight: 650; }
-.proof-upload input[type=file] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
-.proof-upload:focus-within { outline: 2px solid var(--accent); }
 #unread:not(:empty) { border-radius: 1em; background: #ffe6dd; color: var(--accent-text); padding-inline: .4em; }
 @media (max-width: 460px) { .team-picker { min-height: 34px; padding: 4px 7px; } .team-picker .icon { display:none; } }
 
 .rich-text .text-link { display: inline; white-space: normal; overflow-wrap: anywhere; text-decoration: underline; }
+
+.proof-paste { width: min(11rem, 100%); min-height: 38px; padding: 7px 9px; resize: none; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: .875rem; }
+.proof-paste[aria-busy="true"] { opacity: .6; }
+.survey-save { margin: 0; }
