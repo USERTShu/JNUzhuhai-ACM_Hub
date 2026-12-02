@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { controlHost, controlPath, instanceId, readServiceState, runtime, stateFile, validPort } from './service-control.mjs';
 
+import { promptBackendHash } from './password.mjs';
+
 const root = fileURLToPath(new URL('../', import.meta.url));
 const logPath = join(runtime, 'server.log');
 
@@ -39,6 +41,7 @@ async function isRunning(state) {
 }
 
 async function start(port) {
+  const passwordHash = await promptBackendHash();
   const token = randomBytes(32).toString('hex');
   const log = openSync(logPath, 'w', 0o600);
   let child;
@@ -53,6 +56,7 @@ async function start(port) {
   }
 
   try {
+    child.send({ passwordHash });
     const timeout = AbortSignal.timeout(12000);
     const [ready] = await Promise.race([
       once(child, 'message', { signal: timeout }),

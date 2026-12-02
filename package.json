@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node scripts/service.mjs start",
-    "check": "node --check server.mjs && node --check database.mjs && node --check public/app.js && node --check public/demo.js && node --check scripts/service.mjs && node --check scripts/service-control.mjs",
+    "check": "node --check server.mjs && node --check database.mjs && node --check public/app.js && node --check public/demo.js && node --check scripts/service.mjs && node --check scripts/service-control.mjs && node --check scripts/password.mjs",
     "stop": "node scripts/service.mjs stop"
   }
 }

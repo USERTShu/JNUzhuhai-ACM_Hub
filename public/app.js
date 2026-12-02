@@ -35,8 +35,8 @@ const notice = $('#notice');
 const localZone = 'Asia/Shanghai';
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const icon = (name, classes = '') => `<svg class="icon ${classes}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${iconPaths[name]}</svg>`;
-const isGlobal = () => ['developer', 'coach'].includes(state.user?.role);
-const roleNames = { developer: '开发者', coach: '教练', admin: '团队管理员', student: '学员' };
+const isGlobal = () => state.user?.role === 'backend';
+const roleNames = { backend: '后台', admin: '团队管理员', student: '学员' };
 const tabs = [
   { id: 'all', label: '全部任务' }, { id: 'active', label: '进行中' },
   { id: 'pending', label: '待开始' }, { id: 'done', label: '已完成' },
@@ -45,7 +45,7 @@ const taskCategories = ['基础算法', '动态规划', '图论', '数据结构'
 const resourceCategories = ['算法模板', '训练复盘', '入门指南', '训练资料', '其他'];
 const state = {
   user: null, teams: [], teamId: 0, documents: [], filter: 'all', query: '',
-  routeVersion: 0, detail: null, editor: null, selectedTeam: null, authRole: 'student',
+  routeVersion: 0, detail: null, editor: null, selectedTeam: null, unread: 0,
 };
 
 function taskStatus(item) {
@@ -114,18 +114,19 @@ function brand() {
 }
 
 function header(section) {
-  const { user, teams, teamId } = state;
+  const { user } = state;
   const accountRole = isGlobal() ? user.role : teamNow()?.role || 'student';
   return `<header class="site-header"><div class="header-inner">
     ${brand()}
     <nav class="main-nav" aria-label="主导航">
       <a href="/training" data-link ${section === 'training' ? 'aria-current="page"' : ''}>${icon('training')}训练</a>
       <a href="/resources" data-link ${section === 'resource' ? 'aria-current="page"' : ''}>${icon('resources')}资源</a>
-      ${isGlobal() ? `<a href="/teams" data-link ${section === 'teams' ? 'aria-current="page"' : ''}>${icon('teams')}团队</a>` : ''}
+      ${user ? `<a href="/teams" data-link ${section === 'teams' ? 'aria-current="page"' : ''}>${icon('teams')}团队</a>` : ''}
+      ${user ? `<a href="/messages" data-link ${section === 'messages' ? 'aria-current="page"' : ''}>消息<span id="unread">${state.unread || ''}</span></a>` : ''}
     </nav>
     <div class="header-account">
       ${user ? `
-        ${teams.length > 1 ? `<label class="team-switch"><span class="sr-only">当前团队</span><select id="team-switch" aria-label="当前团队">${teams.map(team => `<option value="${team.id}" ${team.id === teamId ? 'selected' : ''}>${esc(team.name)}</option>`).join('')}</select>${icon('chevron')}</label>` : ''}
+        <button class="button button-outline team-picker" data-action="switch-team" title="切换当前团队">${icon('teams')}切换团队</button>
         <details class="profile"><summary><span class="avatar">${esc(Array.from(user.name).slice(-2).join(''))}</span><span class="profile-name"><span>${esc(user.name)}</span><small>${roleNames[accountRole]}</small></span>${icon('chevron', 'profile-chevron')}</summary>
           <div class="profile-menu"><a href="/password" data-link>${icon('lock')}修改密码</a><button type="button" data-action="logout">${icon('logout')}退出登录</button></div>
         </details>` : `<a class="button button-outline login-button" href="/login" data-link>${icon('user')}登录</a>`}
@@ -278,22 +279,17 @@ function passwordInput(label, name, autocomplete, hint = '') {
 function authPage(mode) {
   const registering = mode === 'register';
   const year = currentYear();
-  const coach = state.authRole === 'coach';
-  const chooser = `<div class="identity-choice" role="group" aria-label="注册身份">
-    <button type="button" data-action="auth-role" data-role="student" aria-pressed="${!coach}">学生</button>
-    <button type="button" data-action="auth-role" data-role="coach" aria-pressed="${coach}">教练</button>
-  </div>`;
+  const suffix = esc(location.search);
   frame('', authLayout(registering ? '注册账号' : '登录基地',
-    registering ? '使用学号注册，加入 ACM 训练队。' : '使用学号和密码登录。',
-    `${registering ? chooser : ''}
-    ${registering && coach ? '<div class="inline-info">教练注册暂未开放。</div>' : `<form class="form-stack" data-form="${mode}">
+    registering ? '使用学号注册学生账号。' : '请输入账号和密码。',
+    `<form class="form-stack" data-form="${mode}">
       ${registering ? input('入学年份', 'enrollmentYear', { attrs: `type="number" min="1950" max="${year + 1}" inputmode="numeric" required placeholder="例如 ${year}"` }) + input('姓名', 'name', { attrs: 'autocomplete="name" maxlength="30" required placeholder="请输入姓名"' }) : ''}
-      ${input('学号', 'account', { attrs: 'autocomplete="username" inputmode="numeric" pattern="[0-9]{3,30}" maxlength="30" required placeholder="请输入学号"' })}
+      ${input(registering ? '学号' : '账号', 'account', { attrs: registering ? 'autocomplete="username" inputmode="numeric" pattern="[0-9]{3,30}" required placeholder="请输入学号"' : 'autocomplete="username" maxlength="30" required placeholder="请输入账号"' })}
       ${passwordInput('密码', 'password', registering ? 'new-password' : 'current-password', registering ? '建议避开常用密码' : '')}
       <div class="form-error" role="alert" hidden></div>
       <button class="button button-primary button-block" type="submit">${registering ? '注册' : '登录'}</button>
-    </form>`}
-    <p class="auth-bottom">${registering ? '已有账号？ <a href="/login" data-link>去登录</a>' : '还没有账号？ <a href="/register" data-link>学生注册</a>'}</p>`));
+    </form>
+    <p class="auth-bottom">${registering ? `已有账号？ <a href="/login${suffix}" data-link>去登录</a>` : `还没有账号？ <a href="/register${suffix}" data-link>学生注册</a>`}</p>`));
 }
 
 function passwordPage() {
@@ -313,8 +309,11 @@ function textBlock(block) {
 function problemBlock(block, item, sample) {
   return `<section class="document-section" aria-labelledby="section-${block.id}">
     <div class="block-heading"><span class="stat-icon tone-violet">${icon('list')}</span><h2 id="section-${block.id}">${esc(block.title)}</h2><span class="block-count" data-problem-count="${block.id}">${block.problems.filter(problem => item.progress.completed.includes(problem.id)).length} / ${block.problems.length} 已完成</span></div>
+    ${sample ? '' : '<p class="muted">每道题请上传本人通过该题的评测截图，再勾选完成。支持 PNG、JPEG 和 WebP，最大 8 MB。</p>'}
     <div class="problem-list">${block.problems.map(problem => `<div class="problem-row">
-      <label><input type="checkbox" data-problem="${problem.id}" ${item.progress.completed.includes(problem.id) ? 'checked' : ''} ${sample ? 'disabled' : ''}><span>${esc(problem.label)}</span></label>
+      <label><input type="checkbox" data-problem="${problem.id}" ${item.progress.completed.includes(problem.id) ? 'checked' : ''} ${sample || !item.proofs?.includes(problem.id) ? 'disabled' : ''}><span>${esc(problem.label)}</span></label>
+      ${!sample ? `<label class="proof-upload">上传截图<input type="file" data-proof="${problem.id}" aria-label="${esc(problem.label)}的通过截图" accept="image/png,image/jpeg,image/webp"></label>
+        ${item.proofs.includes(problem.id) ? `<a class="text-link" href="/api/proofs/${item.id}/${problem.id}" target="_blank" rel="noopener">查看截图</a>` : ''}` : ''}
       ${problem.url ? `<a class="text-link" href="${esc(problem.url)}" target="_blank" rel="noopener noreferrer">打开题目 ${icon('external')}</a>` : ''}
     </div>`).join('')}</div>
   </section>`;
@@ -505,38 +504,42 @@ function editorPage(draft) {
   renderEditorBlocks();
 }
 
-function teamsPage(members) {
-  const team = state.teams.find(team => team.id === state.selectedTeam);
+function teamsPage(members, requests) {
+  const team = teamNow();
+  const manager = canManage();
   frame('teams', `<div class="document-page">
-    <header class="simple-heading"><h1>团队管理</h1><p>创建训练队，分配团队管理员和学员。</p></header>
-    <section class="document-section">
-      <h2>训练团队</h2>
-      <div class="team-list">${state.teams.map(item => `<a class="button ${item.id === team?.id ? 'button-primary' : 'button-outline'}" href="/teams/${item.id}" data-link>${esc(item.name)}</a>`).join('')}</div>
+    <header class="simple-heading"><h1>我的团队</h1><p>已加入 ${state.teams.filter(team => team.joined).length} / 5 个团队，自己创建和管理的团队也计入名额。</p></header>
+    <section class="document-section"><h2>创建团队</h2>
       <form class="form-stack compact-form" data-form="new-team">
-        ${input('新团队名称', 'name', { attrs: 'maxlength="50" required' })}
+        ${input('团队名称', 'name', { attrs: 'maxlength="50" required' })}
         <div class="form-error" role="alert" hidden></div>
-        <div class="form-actions"><button class="button button-outline" type="submit">${icon('plus')}创建团队</button></div>
-      </form>
-    </section>
-    ${team ? `<section class="document-section">
-      <div class="panel-heading"><h2>${esc(team.name)}</h2>${team.id !== 1 ? '<button type="button" class="button button-danger" data-action="delete-team">删除团队</button>' : ''}</div>
-      <form class="form-stack compact-form" data-form="rename-team">
-        ${input('团队名称', 'name', { attrs: 'maxlength="50" required', value: team.name })}
-        <div class="form-error" role="alert" hidden></div>
-        <div class="form-actions"><button class="button button-outline" type="submit">保存名称</button></div>
-      </form>
-      <h3 class="members-title">团队成员</h3>
-      ${members.length ? `<div class="member-list">${members.map(member => `<div class="member-row">
-        <span class="avatar">${esc(Array.from(member.name).slice(-2).join(''))}</span><span class="attachment-name"><strong>${esc(member.name)}</strong><small>${esc(member.account)} · ${member.enrollmentYear} 级</small></span>
-        <label class="select-field compact-select"><span class="sr-only">${esc(member.name)}的团队角色</span><select data-member-role="${esc(member.account)}"><option value="student" ${member.role === 'student' ? 'selected' : ''}>学员</option><option value="admin" ${member.role === 'admin' ? 'selected' : ''}>管理员</option></select>${icon('chevron')}</label>
-        <button type="button" class="button button-quiet" data-action="remove-member" data-id="${member.id}">移除</button>
-      </div>`).join('')}</div>` : '<p class="muted">团队暂无成员。</p>'}
-      <form class="form-stack compact-form" data-form="add-member">
-        ${input('添加已注册学员', 'account', { attrs: 'inputmode="numeric" pattern="[0-9]{3,30}" required placeholder="输入学号"' })}
-        <label class="field"><span>团队角色</span><span class="select-field"><select name="role"><option value="student">学员</option><option value="admin">管理员</option></select>${icon('chevron')}</span></label>
-        <div class="form-error" role="alert" hidden></div>
-        <div class="form-actions"><button class="button button-outline" type="submit">${icon('plus')}添加成员</button></div>
-      </form>
+        <button class="button button-primary" type="submit">创建团队</button>
+      </form></section>
+    ${team ? `<section class="document-section"><div class="panel-heading"><h2>${esc(team.name)}</h2>
+      <button class="button button-outline" data-action="switch-team">切换团队</button></div>
+      <div class="team-list">
+      ${manager ? '<button class="button button-primary" data-action="share-team">分享邀请链接</button>' : ''}
+      ${team.joined ? '<button class="button button-outline" data-action="leave-team">退出团队</button>' : ''}</div>
+    </section>` : '<section class="document-section">你可以创建团队，或通过管理员发来的链接申请加入。</section>'}
+    ${manager ? `<section class="document-section"><h2>入队申请</h2>
+      ${requests.length ? `<div class="member-list">${requests.map(person => `<div class="member-row">
+        <label class="attachment-name"><input type="checkbox" name="applicant" value="${person.id}"> ${esc(person.name)} · ${esc(person.account)}</label>
+        <button class="button button-outline" data-action="review" data-id="${person.id}" data-decision="approve">通过</button>
+        <button class="button button-quiet" data-action="review" data-id="${person.id}" data-decision="reject">拒绝</button></div>`).join('')}</div>
+        <button class="button button-primary" data-action="review" data-decision="approve">批量通过所选申请</button>` : '<p class="muted">暂无待审批申请。</p>'}
+    </section><section class="document-section"><h2>团队成员</h2>
+      ${members.map(member => `<div class="member-row"><span class="attachment-name"><strong>${esc(member.name)}</strong><small>${esc(member.account)}</small></span>
+        <label class="select-field compact-select"><span class="sr-only">${esc(member.name)}的角色</span>
+        <select data-member-role="${esc(member.account)}"><option value="student" ${member.role==='student'?'selected':''}>学员</option><option value="admin" ${member.role==='admin'?'selected':''}>管理员</option></select>${icon('chevron')}</label>
+        <button class="button button-quiet" data-action="remove-member" data-id="${member.id}">移除</button></div>`).join('')}
+      ${isGlobal() ? `<form class="form-stack compact-form" data-form="add-member">
+        ${input('添加已注册成员','account',{attrs:'required'})}
+        <select name="role" aria-label="团队角色"><option value="student">学员</option><option value="admin">管理员</option></select>
+        <div class="form-error" role="alert" hidden></div><button class="button button-outline" type="submit">添加成员</button></form>` : ''}
+    </section><section class="document-section"><h2>团队设置</h2>
+      <form class="form-stack compact-form" data-form="rename-team">${input('团队名称','name',{attrs:'maxlength="50" required',value:team.name})}
+        <div class="form-error" role="alert" hidden></div><button class="button button-outline" type="submit">保存名称</button></form>
+      <button class="button button-danger" data-action="delete-team">解散团队</button>
     </section>` : ''}
   </div>`);
 }
@@ -558,15 +561,19 @@ async function showResponses(item) {
   const questions = item.blocks.flatMap(block => block.questions || []);
   showDialog('训练记录', rows.length ? `<div class="response-list">${rows.map(row => `<article>
     <h3>${esc(row.name)} <small>${esc(row.account)}</small></h3><p>${row.finished ? '已完成' : '进行中'} · ${row.completed.length} / ${item.problemCount} 道题</p>
+    ${item.blocks.flatMap(block => block.problems || []).filter(problem => row.proofs.includes(problem.id)).map(problem => `<p><a class="text-link" href="/api/proofs/${item.id}/${problem.id}/${row.userId}" target="_blank" rel="noopener">${esc(problem.label)} · 查看通过截图</a></p>`).join('')}
     ${questions.filter(question => row.answers[question.id]).map(question => `<dl><dt>${esc(question.label)}</dt><dd>${esc(row.answers[question.id])}</dd></dl>`).join('')}
   </article>`).join('')}</div>` : '<p class="muted">暂时没有训练记录。</p>');
 }
 
-async function refreshSession(teamId = state.teamId) {
+async function refreshSession(teamId) {
   const session = await api('/api/session');
   state.user = session.user;
   state.teams = session.teams;
+  state.unread = session.unread || 0;
+  teamId ??= session.user ? Number(localStorage.getItem('acm.team.' + session.user.id)) : 0;
   state.teamId = session.teams.find(team => team.id === teamId)?.id || session.teams[0]?.id || 0;
+  if (session.user) localStorage.setItem('acm.team.' + session.user.id,state.teamId);
 }
 
 function go(path, { replace = false, keepScroll = false } = {}) {
@@ -596,17 +603,31 @@ async function render() {
       if (!state.user) return go('/login', { replace: true });
       return passwordPage();
     }
-    if (area === 'teams') {
-      if (!state.user) return go('/login', { replace: true });
-      if (!isGlobal()) throw new Error('你没有团队管理权限。');
-      const team = id ? state.teams.find(team => team.id === Number(id)) : state.teams[0];
-      if (id && !team) throw new Error('找不到这个团队。');
-      const members = team ? await api(`/api/teams/${team.id}/members`) : [];
+    if (['teams','join','messages'].includes(area)) {
+      if (!state.user) return go('/login?next=' + encodeURIComponent(location.pathname), {replace:true});
+      if (area === 'join') {
+        const invite = await api('/api/invite/' + id);
+        if (!isCurrent()) return;
+        frame('teams',`<section class="simple-heading"><h1>${esc(invite.name)}</h1><p>团队邀请</p>
+          <button class="button button-primary" data-action="apply" data-id="${esc(id)}" ${invite.joined || invite.pending ? 'disabled' : ''}>${invite.joined ? '已加入团队' : invite.pending ? '已申请，等待审批' : '申请加入团队'}</button></section>`);
+        return;
+      }
+      if (area === 'messages') {
+        const rows = await api('/api/notices');
+        if (!isCurrent()) return;
+        if (rows.some(row => !row.seen)) await api('/api/notices/read',{method:'POST',body:{through:rows[0].id}});
+        if (!isCurrent()) return;
+        state.unread=0;
+        frame('messages',`<section class="document-section"><h1>消息</h1>${rows.map(row => `<article class="member-row"><div><strong>${esc(row.message)}</strong><small class="muted"> · ${new Date(row.created_at.replace(' ','T')+'Z').toLocaleString('zh-CN')}</small></div></article>`).join('') || '<p>暂无消息。</p>'}</section>`);
+        return;
+      }
+      await refreshSession(id ? Number(id) : undefined);
       if (!isCurrent()) return;
-      state.selectedTeam = team?.id;
-      return teamsPage(members);
+      state.selectedTeam = state.teamId;
+      const [members,requests] = canManage() ? await Promise.all(['members','applications'].map(part => api(`/api/teams/${state.teamId}/${part}`))) : [[],[]];
+      if (isCurrent()) teamsPage(members,requests);
+      return;
     }
-
     if (!['', 'training', 'resources'].includes(area)) throw new Error('找不到这个页面。');
     if (!id) {
       const documents = !state.user ? demo : state.teamId ? (await api(`/api/documents?team=${state.teamId}`)).documents : [];
@@ -667,11 +688,11 @@ async function submitForm(form) {
       await api('/api/login', { method: 'POST', body: data });
       await refreshSession();
       const next = new URLSearchParams(location.search).get('next');
-      await go(/^\/(training|resources)\/\d+(?:\/edit)?$/.test(next) ? next : homePath(), { replace: true });
+      await go(/^(?:\/(training|resources)\/\d+(?:\/edit)?|\/join\/[a-f0-9]{48}|\/teams|\/messages)$/.test(next) ? next : homePath(), { replace: true });
       noticeText('已登录');
     } else if (action === 'register') {
       await api('/api/register', { method: 'POST', body: { ...data, role: 'student' } });
-      await go('/login', { replace: true });
+      await go('/login' + location.search, { replace: true });
       $('input[name="account"]').value = data.account.trim();
       $('input[name="password"]').focus();
       noticeText('注册成功，请登录');
@@ -762,10 +783,38 @@ async function buttonAction(button) {
       option.setAttribute('aria-pressed', String(option === button));
     }
     catalogResults(location.pathname.startsWith('/resources') ? 'resource' : 'training');
-  } else if (action === 'auth-role') {
-    state.authRole = button.dataset.role;
-    authPage('register');
-    $(`[data-role="${state.authRole}"]`).focus();
+  } else if (action === 'switch-team') {
+    await refreshSession();
+    showDialog('切换当前团队',state.teams.map(team => `<button class="button button-outline" data-action="choose-team" data-id="${team.id}">${esc(team.name)}${isGlobal() && !team.joined ? ' · 后台管理' : ''}${team.id === state.teamId ? ' · 当前' : ''}</button>`).join(' ') || '<p>暂无团队。可以在团队页创建团队或通过邀请链接加入。</p>');
+  } else if (action === 'choose-team') {
+    state.teamId = Number(id);
+    localStorage.setItem('acm.team.' + state.user.id, state.teamId);
+    button.closest('dialog').close();
+    state.filter='all';
+    state.query='';
+    await go(location.pathname.startsWith('/teams') ? '/teams' : location.pathname.startsWith('/resources') ? '/resources' : '/training');
+  } else if (action === 'share-team') {
+    const {token} = await api(`/api/teams/${state.selectedTeam}/invite`,{method:'POST',body:{}});
+    const url = location.origin + '/join/' + token;
+    showDialog('分享团队邀请',`<label class="field">邀请链接<input readonly value="${esc(url)}"></label><button class="button button-primary" data-action="copy-invite">复制链接</button>`);
+  } else if (action === 'copy-invite') {
+    const field = button.closest('dialog').querySelector('input');
+    field.select();
+    if (navigator.clipboard) await navigator.clipboard.writeText(field.value);
+    else if (!document.execCommand('copy')) throw new Error('请复制已选中的链接。');
+    noticeText('邀请链接已复制');
+  } else if (action === 'apply') {
+    await api('/api/invite/' + id,{method:'POST',body:{}});
+    await render();
+  } else if (action === 'review') {
+    const ids = id ? [Number(id)] : [...document.querySelectorAll('[name="applicant"]:checked')].map(field => Number(field.value));
+    if (!ids.length) throw new Error('请选择要审批的申请。');
+    const {full} = await api(`/api/teams/${state.selectedTeam}/applications`,{method:'POST',body:{ids,decision:button.dataset.decision}});
+    await render();
+    noticeText(full.length ? `${full.length} 人已达团队上限，其申请仍待审批。` : '审批已保存');
+  } else if (action === 'leave-team') {
+    await api(`/api/teams/${state.selectedTeam}/leave`,{method:'POST',body:{}});
+    await go('/teams');
   } else if (action === 'toggle-password') {
     const field = $('input', button.parentElement);
     field.type = field.type === 'password' ? 'text' : 'password';
@@ -829,7 +878,6 @@ document.addEventListener('click', event => {
       state.filter = 'all';
       state.query = '';
     }
-    if (path === '/register') state.authRole = 'student';
     go(path);
     return;
   }
@@ -870,15 +918,37 @@ document.addEventListener('input', event => {
 
 document.addEventListener('change', async event => {
   const field = event.target;
-  if (field.id === 'team-switch') {
-    state.teamId = Number(field.value);
-    state.filter = 'all';
-    state.query = '';
-    if (location.pathname.startsWith('/teams')) {
-      await go(`/teams/${state.teamId}`);
-    } else {
-      await go(location.pathname.startsWith('/resources') ? '/resources' : '/training');
-    }
+  if (field.dataset.proof && field.files[0]) {
+    const file = field.files[0];
+    const item = state.detail;
+    field.disabled = true;
+    try {
+      if (file.size > 8*1024*1024) throw new Error('截图不能超过 8 MB。');
+      const preview = new Image();
+      const previewUrl = URL.createObjectURL(file);
+      try {
+        preview.src = previewUrl;
+        await preview.decode();
+      } catch {
+        throw new Error('无法读取图片，请重新选择截图。');
+      } finally {
+        URL.revokeObjectURL(previewUrl);
+      }
+      await api(`/api/proofs/${item.id}/${field.dataset.proof}`,{method:'POST',file});
+      if (state.detail === item) {
+        if (!item.proofs.includes(field.dataset.proof)) item.proofs.push(field.dataset.proof);
+        const row = field.closest('.problem-row');
+        row.querySelector('[data-problem]').disabled = false;
+        if (!row.querySelector('a[href^="/api/proofs/"]')) {
+          const link=document.createElement('a');
+          link.className='text-link'; link.textContent='查看截图'; link.target='_blank'; link.rel='noopener';
+          link.href=`/api/proofs/${item.id}/${field.dataset.proof}`;
+          field.parentElement.after(link);
+        }
+      }
+      noticeText('截图已保存，可勾选完成');
+    } catch (error) { noticeText(error.message,true); }
+    finally { field.disabled=false; field.value=''; }
   }
   if (field.dataset.problem && state.detail) {
     const item = state.detail;
@@ -893,7 +963,7 @@ document.addEventListener('change', async event => {
       field.checked = !field.checked;
       noticeText(error.message, true);
     } finally {
-      controls.forEach(input => { input.disabled = false; });
+      controls.forEach(input => { input.disabled = !item.proofs.includes(input.dataset.problem); });
     }
   }
   if (field.dataset.memberRole) {
@@ -918,4 +988,16 @@ window.addEventListener('popstate', () => {
   state.query = '';
   render();
 });
+async function updateUnread() {
+  if (!state.user || document.hidden) return;
+  try {
+    const session = await api('/api/session');
+    if (state.user?.id !== session.user?.id) return;
+    state.unread = session.unread;
+    const badge = $('#unread');
+    if (badge) badge.textContent = state.unread || '';
+  } catch { /* The next refresh retries when the service is available. */ }
+}
+window.addEventListener('focus', updateUnread);
+setInterval(updateUnread, 15000);
 refreshSession().then(render).catch(error => errorPage(error.message));

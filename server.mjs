@@ -1,8 +1,10 @@
+import { randomBytes } from 'node:crypto';
+import { promptBackendHash } from './scripts/password.mjs';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import {
-  db, transaction, hashPassword, checkPassword, createSession, sessionHash, sessionLifetime,
+  db, initializeBackend, transaction, hashPassword, checkPassword, createSession, sessionHash, sessionLifetime,
 } from './database.mjs';
 import { controlHost, createServiceControl, readServiceState } from './scripts/service-control.mjs';
 
@@ -30,7 +32,7 @@ for (const name of Object.keys(mimeTypes)) {
 }
 const maxUpload = 20 * 1024 * 1024;
 const localZone = 'Asia/Shanghai';
-const privileged = user => ['developer', 'coach'].includes(user?.role);
+const privileged = user => user?.role === 'backend';
 const fail = (status, message) => { throw new HttpError(status, message); };
 const nowYear = () => Number(new Intl.DateTimeFormat('en', { timeZone: localZone, year: 'numeric' }).format());
 
@@ -139,7 +141,9 @@ function passwordField(value) {
 async function authenticate(req, res, path) {
   const data = await readJson(req);
   const account = typeof data.account === 'string' ? data.account.trim() : '';
-  if (!/^\d{3,30}$/.test(account)) fail(400, '请输入有效的学号。');
+  if (!(path === '/api/login' && account === 'jnu') && !/^\d{3,30}$/.test(account)) {
+    fail(400, path === '/api/register' ? '请输入有效的学号。' : '请输入有效的账号。');
+  }
   rateLimit(req, account);
 
   if (path === '/api/register') {
@@ -153,9 +157,9 @@ async function authenticate(req, res, path) {
     const password = await hashPassword(passwordField(data.password));
     try {
       transaction(() => {
-        const result = db.prepare("INSERT INTO users (account, name, enrollment_year, password, role) VALUES (?, ?, ?, ?, 'student')")
+        db.prepare("INSERT INTO users (account, name, enrollment_year, password, role) VALUES (?, ?, ?, ?, 'student')")
           .run(account, name, enrollmentYear, password);
-        db.prepare("INSERT INTO membership VALUES (1, ?, 'student')").run(result.lastInsertRowid);
+
       });
     } catch (error) {
       if (db.prepare('SELECT 1 FROM users WHERE account = ?').get(account)) fail(409, '该学号已注册。');
@@ -168,16 +172,19 @@ async function authenticate(req, res, path) {
   if (password.length > 128) fail(400, '请输入有效的密码。');
   const record = db.prepare('SELECT * FROM users WHERE account = ?').get(account);
   const matches = await checkPassword(password, record?.password);
-  if (!matches || record.role === 'coach') fail(401, '学号或密码错误。');
+  if (!matches) fail(401, '账号或密码错误。');
   authAttempts.delete(`account:${req.socket.remoteAddress}:${account}`);
   setSession(req, res, createSession(record.id));
   return json(res, { signedIn: true });
 }
 
 function teamsFor(user) {
-  if (privileged(user)) return db.prepare("SELECT id, name, 'global' AS role FROM teams ORDER BY id").all();
+  if (privileged(user)) return db.prepare(`
+    SELECT t.id, t.name, 'global' AS role, (m.user_id IS NOT NULL) AS joined FROM teams t
+    LEFT JOIN membership m ON m.team_id=t.id AND m.user_id=? ORDER BY t.id
+  `).all(user.id);
   return db.prepare(`
-    SELECT teams.id, teams.name, membership.role FROM teams
+    SELECT teams.id, teams.name, membership.role, 1 AS joined FROM teams
     JOIN membership ON teams.id = membership.team_id WHERE user_id = ? ORDER BY teams.id
   `).all(user.id);
 }
@@ -253,10 +260,10 @@ function trainingItems(blocks) {
   return { problems, questions };
 }
 
-function readProgress(blocks, row) {
+function readProgress(blocks, row, proofs) {
   const { problems, questions } = trainingItems(blocks);
   const savedCompleted = new Set(JSON.parse(row?.completed || '[]'));
-  const completed = problems.filter(item => savedCompleted.has(item.id)).map(item => item.id);
+  const completed = problems.filter(item => savedCompleted.has(item.id) && proofs.includes(item.id)).map(item => item.id);
   const savedAnswers = JSON.parse(row?.answers || '{}');
   const answers = Object.fromEntries(questions.filter(question => {
     const answer = savedAnswers[question.id];
@@ -274,7 +281,7 @@ function serializeDocument(row, detail = false) {
     id: row.id, teamId: row.team_id, kind: row.kind, title: row.title, summary: row.summary,
     category: row.category, dueDate: row.due_date, createdAt: row.created_at, updatedAt: row.updated_at,
     problemCount: problems.length, questionCount: questions.length,
-    progress: readProgress(blocks, row),
+    progress: readProgress(blocks, row, row.user_id ? proofIds(row.id,row.user_id) : []),
   };
   if (detail) {
     item.blocks = blocks;
@@ -284,7 +291,7 @@ function serializeDocument(row, detail = false) {
 }
 
 const documentList = db.prepare(`
-  SELECT documents.*, progress.completed, progress.answers, progress.finished
+  SELECT documents.*, progress.user_id, progress.completed, progress.answers, progress.finished
   FROM documents LEFT JOIN progress ON progress.document_id = documents.id AND progress.user_id = ?
   WHERE documents.team_id = ? ORDER BY documents.created_at DESC, documents.id DESC
 `);
@@ -297,12 +304,17 @@ async function updateProgress(req, res, user, document) {
     const blocks = JSON.parse(document.blocks);
     const { problems, questions } = trainingItems(blocks);
     const current = db.prepare('SELECT * FROM progress WHERE document_id = ? AND user_id = ?').get(document.id, user.id);
-    const state = readProgress(blocks, current);
+    const proofs = proofIds(document.id,user.id);
+    const state = readProgress(blocks, current, proofs);
 
     if (data.action === 'problem') {
       if (!problems.some(item => item.id === data.id) || typeof data.checked !== 'boolean') fail(400, '题目无效。');
       const completed = new Set(state.completed);
-      if (data.checked) completed.add(data.id);
+      if (data.checked) {
+        if (!proofs.includes(data.id))
+          fail(400,'请先上传自己通过这道题的截图。');
+        completed.add(data.id);
+      }
       else completed.delete(data.id);
       state.completed = Array.from(completed);
     } else if (data.action === 'survey') {
@@ -322,7 +334,7 @@ async function updateProgress(req, res, user, document) {
 
     const progress = readProgress(blocks, {
       completed: JSON.stringify(state.completed), answers: JSON.stringify(state.answers), finished: state.finished,
-    });
+    }, proofs);
     db.prepare(`
       INSERT INTO progress (document_id, user_id, completed, answers, finished) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(document_id, user_id) DO UPDATE SET completed = excluded.completed, answers = excluded.answers, finished = excluded.finished
@@ -332,54 +344,133 @@ async function updateProgress(req, res, user, document) {
   return json(res, updated);
 }
 
-async function teamsRoute(req, res, user, path) {
-  if (!privileged(user)) fail(403, '仅开发者或教练可以管理团队成员。');
-  if (path === '/api/teams' && req.method === 'POST') {
-    const name = textField((await readJson(req)).name, '团队名称', 50);
-    const result = db.prepare('INSERT OR IGNORE INTO teams (name) VALUES (?)').run(name);
-    if (!result.changes) fail(409, '这个团队名称已存在。');
-    return json(res, { id: Number(result.lastInsertRowid), name }, 201);
-  }
+function hasTeamSlot(userId) {
+  return db.prepare('SELECT count(*) AS n FROM membership WHERE user_id=?').get(userId).n < 5;
+}
 
-  const route = /^\/api\/teams\/(\d+)(?:\/(members)(?:\/(\d+))?)?$/.exec(path);
-  if (!route) fail(404, '找不到这个页面。');
-  const id = positiveId(route[1]);
-  teamAccess(user, id);
-  if (!route[2] && req.method === 'PATCH') {
+function ensureSlot(userId) {
+  if (!hasTeamSlot(userId))
+    fail(409, '每个账号最多加入 5 个团队。');
+}
+
+function announce(message) {
+  db.prepare('INSERT INTO notices(user_id,message) SELECT id, ? FROM users').run(message);
+}
+
+async function teamsRoute(req, res, user, path) {
+  const method = req.method;
+  if (path === '/api/teams' && method === 'POST') {
     const name = textField((await readJson(req)).name, '团队名称', 50);
-    const result = db.prepare('UPDATE OR IGNORE teams SET name = ? WHERE id = ?').run(name, id);
-    if (!result.changes) fail(409, '这个团队名称已存在。');
-    return json(res, { name });
+    const id = transaction(() => {
+      ensureSlot(user.id);
+      const result = db.prepare('INSERT OR IGNORE INTO teams(name) VALUES (?)').run(name);
+      if (!result.changes) fail(409, '团队名称已存在。');
+      db.prepare("INSERT INTO membership VALUES (?, ?, 'admin')").run(result.lastInsertRowid, user.id);
+      announce(`${user.name} 创建了「${name}」并担任管理员。`);
+      return Number(result.lastInsertRowid);
+    });
+    return json(res, { id, name }, 201);
   }
-  if (!route[2] && req.method === 'DELETE') {
-    if (id === 1) fail(400, '默认训练队须保留，用于接收新注册的学员。');
-    db.prepare('DELETE FROM teams WHERE id = ?').run(id);
-    return json(res, { deleted: true });
+  const route = /^\/api\/teams\/(\d+)(?:\/(members|invite|applications|leave)(?:\/(\d+))?)?$/.exec(path);
+  if (!route) fail(404, '找不到团队。');
+  const [, , section, memberId] = route;
+  if (memberId && section !== 'members') fail(404, '找不到这个页面。');
+  const id = positiveId(route[1]);
+  const data = ['PATCH','POST'].includes(method) ? await readJson(req) : {};
+  const team = teamAccess(user, id);
+  const membership = uid => db.prepare('SELECT role FROM membership WHERE team_id=? AND user_id=?').get(id,uid);
+  function removeMember(uid) {
+    const member = membership(uid);
+    if (member?.role === 'admin') {
+      if (db.prepare("SELECT count(*) AS n FROM membership WHERE team_id=? AND role='admin'").get(id).n === 1)
+        fail(409,'请先指定另一位管理员。');
+      const person = db.prepare('SELECT name FROM users WHERE id=?').get(uid);
+      announce(`${person.name} 已卸任「${team.name}」管理员。`);
+    }
+    db.prepare('DELETE FROM membership WHERE team_id=? AND user_id=?').run(id,uid);
   }
-  if (route[2] && !route[3] && req.method === 'GET') {
-    return json(res, db.prepare(`
-      SELECT users.id, name, account, enrollment_year AS enrollmentYear, membership.role
-      FROM membership JOIN users ON user_id = users.id WHERE team_id = ?
-      ORDER BY membership.role, name, account
-    `).all(id));
+  if (section === 'leave' && method === 'POST') {
+    transaction(() => removeMember(user.id));
+    return json(res,{saved:true});
   }
-  if (route[2] && !route[3] && req.method === 'POST') {
-    const data = await readJson(req);
-    const account = textField(data.account, '学号', 30);
-    if (!['student', 'admin'].includes(data.role)) fail(400, '无效的团队角色。');
-    const member = db.prepare("SELECT id FROM users WHERE account = ? AND role = 'student'").get(account);
-    if (!member) fail(404, '找不到该学号的学生账号。');
-    db.prepare(`
-      INSERT INTO membership VALUES (?, ?, ?)
-      ON CONFLICT(team_id, user_id) DO UPDATE SET role = excluded.role
-    `).run(id, member.id, data.role);
-    return json(res, { saved: true });
+  if (!team.canManage) fail(403, '需要团队管理员权限。');
+  if (section === 'invite' && method === 'POST') {
+    db.prepare('INSERT OR IGNORE INTO invitations VALUES (?,?)').run(id,randomBytes(24).toString('hex'));
+    return json(res,db.prepare('SELECT token FROM invitations WHERE team_id=?').get(id));
   }
-  if (route[3] && req.method === 'DELETE') {
-    db.prepare('DELETE FROM membership WHERE team_id = ? AND user_id = ?').run(id, positiveId(route[3]));
-    return json(res, { deleted: true });
+  if (section === 'applications' && method === 'GET') {
+    return json(res,db.prepare('SELECT u.id,u.name,u.account FROM applications a JOIN users u ON u.id=a.user_id WHERE team_id=? ORDER BY a.rowid').all(id));
   }
-  fail(404, '找不到这个页面。');
+  if (section === 'applications' && method === 'POST') {
+    if (!['approve','reject'].includes(data.decision)) fail(400,'无效的审批操作。');
+    const ids = [...new Set(listField(data.ids,'申请',500).map(positiveId))];
+    const full = [];
+    transaction(() => {
+      for (const uid of ids) {
+        if (!db.prepare('SELECT 1 FROM applications WHERE team_id=? AND user_id=?').get(id,uid)) continue;
+        if (data.decision === 'approve' && !membership(uid)) {
+          if (!hasTeamSlot(uid)) {
+            full.push(uid);
+            continue;
+          }
+          db.prepare("INSERT INTO membership VALUES (?,?,'student')").run(id,uid);
+        }
+        db.prepare('DELETE FROM applications WHERE team_id=? AND user_id=?').run(id,uid);
+        db.prepare('INSERT INTO notices(user_id,message) VALUES (?,?)').run(uid,`「${team.name}」的入队申请已${data.decision === 'approve' ? '通过' : '被拒绝'}。`);
+      }
+    });
+    return json(res,{full});
+  }
+  if (!section && method === 'PATCH') {
+    const name = textField(data.name,'团队名称',50);
+    if (!db.prepare('UPDATE OR IGNORE teams SET name=? WHERE id=?').run(name,id).changes) fail(409,'团队名称已存在。');
+    return json(res,{saved:true});
+  }
+  if (!section && method === 'DELETE') {
+    transaction(() => {
+      announce(`「${team.name}」已解散，团队管理员职务已解除。`);
+      db.prepare('DELETE FROM teams WHERE id=?').run(id);
+    });
+    return json(res,{deleted:true});
+  }
+  if (section === 'members' && !memberId && method === 'GET') {
+    return json(res,db.prepare('SELECT u.id,u.name,u.account,u.enrollment_year AS enrollmentYear,m.role FROM membership m JOIN users u ON u.id=m.user_id WHERE team_id=? ORDER BY m.role,u.name').all(id));
+  }
+  if (section === 'members' && !memberId && method === 'POST') {
+    if (!['student','admin'].includes(data.role)) fail(400,'无效的团队角色。');
+    const member = db.prepare('SELECT id,name FROM users WHERE account=?').get(textField(data.account,'账号',30));
+    if (!member) fail(404,'找不到该账号。');
+    transaction(() => {
+      const old = membership(member.id);
+      if (!old) {
+        if (!privileged(user)) fail(403,'请通过入队申请添加成员。');
+        ensureSlot(member.id);
+      }
+      if (old?.role === data.role) return;
+      if (old?.role === 'admin') removeMember(member.id);
+      db.prepare('INSERT INTO membership VALUES (?,?,?) ON CONFLICT(team_id,user_id) DO UPDATE SET role=excluded.role').run(id,member.id,data.role);
+      db.prepare('DELETE FROM applications WHERE team_id=? AND user_id=?').run(id,member.id);
+      if (data.role === 'admin') announce(`${member.name} 已成为「${team.name}」管理员。`);
+    });
+    return json(res,{saved:true});
+  }
+  if (section === 'members' && memberId && method === 'DELETE') {
+    transaction(() => removeMember(positiveId(memberId)));
+    return json(res,{deleted:true});
+  }
+  fail(404,'找不到此操作。');
+}
+
+async function inviteRoute(req,res,user,token) {
+  const team = db.prepare('SELECT t.id,t.name FROM invitations i JOIN teams t ON t.id=i.team_id WHERE token=?').get(token);
+  if (!team) fail(404,'邀请链接无效或团队已解散。');
+  const joined = !!db.prepare('SELECT 1 FROM membership WHERE team_id=? AND user_id=?').get(team.id,user.id);
+  if (req.method === 'POST' && !joined) {
+    ensureSlot(user.id);
+    db.prepare('INSERT OR IGNORE INTO applications VALUES (?,?)').run(team.id,user.id);
+  }
+  const pending = !!db.prepare('SELECT 1 FROM applications WHERE team_id=? AND user_id=?').get(team.id,user.id);
+  return json(res,{...team,joined,pending});
 }
 
 async function documentsRoute(req, res, user, path) {
@@ -407,19 +498,30 @@ async function documentsRoute(req, res, user, path) {
       ORDER BY users.name, users.account
     `).all(document.id);
     return json(res, rows.map(row => ({
-      name: row.name, account: row.account, ...readProgress(JSON.parse(document.blocks), row),
+      userId:row.user_id, proofs: proofIds(document.id,row.user_id), name: row.name, account: row.account, ...readProgress(JSON.parse(document.blocks), row, proofIds(document.id,row.user_id)),
     })));
   }
   if (!route[2] && req.method === 'GET') {
     const progress = db.prepare('SELECT * FROM progress WHERE document_id = ? AND user_id = ?').get(document.id, user.id);
-    return json(res, { ...serializeDocument({ ...document, ...progress }, true), team });
+    return json(res, { ...serializeDocument({ ...document, ...progress }, true), proofs: proofIds(document.id,user.id), team });
   }
   if (!route[2] && req.method === 'PATCH') {
     const fields = documentFields(await readJson(req), document.kind);
-    documentAccess(user, document.id, true);
-    db.prepare(`
-      UPDATE documents SET title = ?, summary = ?, category = ?, due_date = ?, blocks = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ') WHERE id = ?
-    `).run(...fields, document.id);
+    transaction(() => {
+      const previous = documentAccess(user, document.id, true).document;
+      const oldProblems = trainingItems(JSON.parse(previous.blocks)).problems;
+      const newProblems = new Map(trainingItems(JSON.parse(fields[4])).problems.map(problem => [problem.id, problem]));
+      for (const old of oldProblems) {
+        const next = newProblems.get(old.id);
+        if (next && old.url === next.url && (old.url || old.label === next.label)) continue;
+        db.prepare('DELETE FROM proofs WHERE document_id=? AND problem=?').run(document.id, old.id);
+        db.prepare(`UPDATE progress SET completed=(SELECT json_group_array(value) FROM json_each(completed) WHERE value<>?), finished=0
+          WHERE document_id=? AND EXISTS(SELECT 1 FROM json_each(completed) WHERE value=?)`).run(old.id, document.id, old.id);
+      }
+      db.prepare(`
+        UPDATE documents SET title = ?, summary = ?, category = ?, due_date = ?, blocks = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ') WHERE id = ?
+      `).run(...fields, document.id);
+    });
     return json(res, { saved: true });
   }
   if (!route[2] && req.method === 'DELETE') {
@@ -427,6 +529,44 @@ async function documentsRoute(req, res, user, path) {
     return json(res, { deleted: true });
   }
   fail(404, '找不到这项内容。');
+}
+
+function proofIds(documentId,userId) {
+  return db.prepare('SELECT problem FROM proofs WHERE document_id=? AND user_id=?').all(documentId,userId).map(row => row.problem);
+}
+
+async function proofRoute(req,res,user,path) {
+  const route = /^\/api\/proofs\/(\d+)\/([A-Za-z0-9_-]+)(?:\/(\d+))?$/.exec(path);
+  if (!route) fail(404,'找不到截图。');
+  const id = positiveId(route[1]);
+  const problem = route[2];
+  const uid = route[3] ? positiveId(route[3]) : user.id;
+  const validate = () => {
+    const {document} = documentAccess(user,id,uid !== user.id);
+    if (!trainingItems(JSON.parse(document.blocks)).problems.some(p => p.id === problem)) fail(404,'找不到题目。');
+  };
+  validate();
+  if (req.method === 'POST' && uid === user.id) {
+    const bytes = await body(req,8*1024*1024);
+    let mime;
+    if (bytes.length > 48 && bytes.subarray(0,8).toString('hex') === '89504e470d0a1a0a' &&
+        bytes.toString('ascii',12,16) === 'IHDR' && bytes.readUInt32BE(16) && bytes.readUInt32BE(20) &&
+        bytes.includes(Buffer.from('IDAT')) && bytes.toString('ascii',bytes.length-8,bytes.length-4) === 'IEND') mime='image/png';
+    if (bytes.length > 32 && bytes.includes(Buffer.from([0xff,0xda])) && bytes.subarray(0,3).toString('hex')==='ffd8ff' && bytes.subarray(-2).toString('hex')==='ffd9') mime='image/jpeg';
+    if (bytes.length > 24 && bytes.readUInt32LE(4) === bytes.length-8 && ['VP8 ','VP8L','VP8X'].includes(bytes.toString('ascii',12,16)) && bytes.toString('ascii',0,4)==='RIFF' && bytes.toString('ascii',8,12)==='WEBP') mime='image/webp';
+    if (!mime) fail(400,'请上传 PNG、JPEG 或 WebP 截图。');
+    validate();
+    transaction(() => {
+      db.prepare('INSERT OR IGNORE INTO progress(document_id,user_id) VALUES (?,?)').run(id,uid);
+      db.prepare('INSERT INTO proofs VALUES (?,?,?,?,?) ON CONFLICT(document_id,user_id,problem) DO UPDATE SET mime=excluded.mime,bytes=excluded.bytes').run(id,uid,problem,mime,bytes);
+    });
+    return json(res,{saved:true});
+  }
+  if (req.method !== 'GET') fail(405,'无效操作。');
+  const proof = db.prepare('SELECT mime,bytes FROM proofs WHERE document_id=? AND user_id=? AND problem=?').get(id,uid,problem);
+  if (!proof) fail(404,'暂无截图。');
+  res.writeHead(200,{'Content-Type':proof.mime,'Cache-Control':'no-store'});
+  res.end(proof.bytes);
 }
 
 async function filesRoute(req, res, user, url) {
@@ -466,7 +606,7 @@ async function api(req, res, url) {
   if (!['GET', 'HEAD'].includes(req.method)) assertSameOrigin(req);
   if (['/api/login', '/api/register'].includes(path) && req.method === 'POST') return authenticate(req, res, path);
   const user = currentUser(req);
-  if (path === '/api/session' && req.method === 'GET') return json(res, { user, teams: user ? teamsFor(user) : [] });
+  if (path === '/api/session' && req.method === 'GET') return json(res, { user, teams: user ? teamsFor(user) : [], unread: user ? db.prepare('SELECT count(*) AS n FROM notices WHERE user_id=? AND seen=0').get(user.id).n : 0 });
   if (path === '/api/logout' && req.method === 'POST') {
     const token = tokenFrom(req);
     if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sessionHash(token));
@@ -475,6 +615,17 @@ async function api(req, res, url) {
   }
   if (!user) fail(401, '请先登录。');
 
+  if (/^\/api\/invite\/[a-f0-9]{48}$/.test(path) && ['GET','POST'].includes(req.method))
+    return inviteRoute(req,res,user,path.split('/').pop());
+  if (path === '/api/notices' && req.method === 'GET') {
+    return json(res,db.prepare('SELECT id,message,seen,created_at FROM notices WHERE user_id=? ORDER BY id DESC').all(user.id));
+  }
+  if (path === '/api/notices/read' && req.method === 'POST') {
+    const { through } = await readJson(req);
+    db.prepare('UPDATE notices SET seen=1 WHERE user_id=? AND id<=?').run(user.id,positiveId(through));
+    return json(res,{saved:true});
+  }
+  if (path.startsWith('/api/proofs/')) return proofRoute(req,res,user,path);
   if (path === '/api/password' && req.method === 'POST') {
     const data = await readJson(req);
     const oldPassword = typeof data.oldPassword === 'string' ? data.oldPassword : '';
@@ -505,7 +656,7 @@ async function api(req, res, url) {
 const server = createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'");
   try {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
@@ -514,7 +665,7 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
       return res.end(process.env.ACM_READY_TOKEN || 'ok');
     }
-    const appRoute = /^(?:\/$|\/(?:training|resources|login|register|teams|password)(?:\/(?:new|[a-z0-9-]+)(?:\/edit)?)?\/?$)/.test(url.pathname);
+    const appRoute = /^(?:\/$|\/(?:training|resources|login|register|teams|password|join|messages)(?:\/(?:new|[a-z0-9-]+)(?:\/edit)?)?\/?$)/.test(url.pathname);
     const file = appRoute ? 'index.html' : url.pathname.slice(1);
     if (!publicFiles.has(file)) fail(404, '找不到这个页面。');
     res.writeHead(200, {
@@ -570,9 +721,11 @@ if (managedToken) {
 }
 
 async function launch() {
+  const passwordHash = managedToken ? (await once(process, 'message'))[0].passwordHash : await promptBackendHash();
   server.listen(port, process.env.ACM_HOST || '127.0.0.1');
   await once(server, 'listening');
   if (shutdown) return;
+  initializeBackend(passwordHash);
   if (managedToken) {
     control = createServiceControl(managedToken, closeApplication);
     control.listen(0, controlHost);

@@ -10,6 +10,8 @@ macOS、Windows 和 Linux 使用相同的命令。安装 Node.js 22.13 或更新
 npm start
 ```
 
+每次实际启动时，在终端为后台账号 `jnu` 设置本次登录密码，输入时不回显。
+
 服务在后台运行。打开 <http://localhost:3000> 访问站点。关闭时运行：
 
 ```sh

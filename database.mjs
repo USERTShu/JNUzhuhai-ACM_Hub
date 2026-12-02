@@ -1,8 +1,8 @@
-import { randomBytes, scrypt, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { promisify } from 'node:util';
+export { hashPassword, checkPassword } from './scripts/password.mjs';
 
 const dataDirectory = resolve(process.env.ACM_DATA_DIR || '.runtime');
 if (process.platform !== 'win32') process.umask(0o077);
@@ -18,7 +18,7 @@ db.exec(`
     name TEXT NOT NULL,
     enrollment_year INTEGER,
     password TEXT NOT NULL,
-    role TEXT NOT NULL CHECK (role IN ('student', 'coach', 'developer'))
+    role TEXT NOT NULL CHECK (role IN ('student', 'backend'))
   );
   CREATE TABLE IF NOT EXISTS teams (
     id INTEGER PRIMARY KEY,
@@ -59,6 +59,22 @@ db.exec(`
     finished INTEGER NOT NULL DEFAULT 0 CHECK (finished IN (0, 1)),
     PRIMARY KEY (document_id, user_id)
   );
+  CREATE TABLE IF NOT EXISTS invitations (
+    team_id INTEGER PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE, token TEXT NOT NULL UNIQUE
+  );
+  CREATE TABLE IF NOT EXISTS applications (
+    team_id INTEGER REFERENCES teams(id) ON DELETE CASCADE, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (team_id, user_id)
+  );
+  CREATE TABLE IF NOT EXISTS notices (
+    id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    message TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS notices_recipient ON notices(user_id, id);
+  CREATE TABLE IF NOT EXISTS proofs (
+    document_id INTEGER REFERENCES documents(id) ON DELETE CASCADE, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    problem TEXT NOT NULL, mime TEXT NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY(document_id,user_id,problem)
+  );
   CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -78,31 +94,45 @@ export function transaction(action) {
   }
 }
 
-const deriveKey = promisify(scrypt);
-const scryptOptions = { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 };
-
-export async function hashPassword(password) {
-  const salt = randomBytes(16).toString('hex');
-  const key = await deriveKey(password, salt, 64, scryptOptions);
-  return `scrypt:${salt}:${key.toString('hex')}`;
-}
-
-export async function checkPassword(password, stored) {
-  const [, salt, expected] = (stored || dummyHash).split(':');
-  const key = await deriveKey(password, salt, 64, scryptOptions);
-  return Boolean(stored) && timingSafeEqual(key, Buffer.from(expected, 'hex'));
-}
-
-const dummyHash = `scrypt:${randomBytes(16).toString('hex')}:${randomBytes(64).toString('hex')}`;
-transaction(() => {
-  db.prepare('INSERT OR IGNORE INTO teams (id, name) VALUES (1, ?)').run('ACM 训练队');
-  if (!db.prepare('SELECT 1 FROM users WHERE account = ?').get('123')) {
-    const salt = randomBytes(16).toString('hex');
-    const key = scryptSync(process.env.ACM_INITIAL_PASSWORD || '114514', salt, 64, scryptOptions);
-    db.prepare("INSERT INTO users (account, name, password, role) VALUES ('123', '开发者', ?, 'developer')")
-      .run(`scrypt:${salt}:${key.toString('hex')}`);
+export function initializeBackend(passwordHash) {
+  db.exec('PRAGMA foreign_keys = OFF');
+  try {
+    transaction(() => {
+      const legacy = db.prepare("SELECT sql FROM sqlite_master WHERE name='users'").get().sql.includes("'developer'");
+      if (legacy) {
+        const staff = db.prepare("SELECT id FROM users WHERE role != 'student' ORDER BY role DESC, id").all();
+        const primary = staff[0]?.id;
+        for (const { id } of staff.slice(1)) {
+          db.prepare('UPDATE documents SET author_id=? WHERE author_id=?').run(primary, id);
+          db.prepare(`
+            INSERT INTO membership(team_id,user_id,role) SELECT team_id,?,role FROM membership WHERE user_id=?
+            ON CONFLICT(team_id,user_id) DO UPDATE SET role='admin' WHERE excluded.role='admin'
+          `).run(primary,id);
+          for (const record of db.prepare('SELECT * FROM progress WHERE user_id=?').all(id)) {
+            const previous = db.prepare('SELECT * FROM progress WHERE user_id=? AND document_id=?').get(primary,record.document_id);
+            const completed = [...new Set([...JSON.parse(previous?.completed || '[]'), ...JSON.parse(record.completed)])];
+            const answers = { ...JSON.parse(record.answers), ...JSON.parse(previous?.answers || '{}') };
+            db.prepare('INSERT OR REPLACE INTO progress VALUES (?,?,?,?,?)')
+              .run(record.document_id,primary,JSON.stringify(completed),JSON.stringify(answers),Number(Boolean(previous?.finished || record.finished)));
+          }
+          db.prepare('DELETE FROM membership WHERE user_id=?').run(id);
+          db.prepare('DELETE FROM progress WHERE user_id=?').run(id);
+        }
+        db.exec(`DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE role!='student');
+          CREATE TABLE users_new (id INTEGER PRIMARY KEY, account TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+          enrollment_year INTEGER, password TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('student','backend')));
+          INSERT INTO users_new SELECT * FROM users WHERE role='student';`);
+        if (primary) db.prepare("INSERT INTO users_new VALUES (?,'jnu','后台',NULL,?,'backend')").run(primary,passwordHash);
+        db.exec('DROP TABLE users; ALTER TABLE users_new RENAME TO users');
+      }
+      db.prepare("INSERT INTO users(account,name,password,role) VALUES ('jnu','后台',?,'backend') ON CONFLICT(account) DO UPDATE SET password=excluded.password").run(passwordHash);
+      db.exec("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE account='jnu')");
+      if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('数据库关联检查失败。');
+    });
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON');
   }
-});
+}
 
 export const sessionLifetime = 7 * 24 * 60 * 60;
 export const sessionHash = token => createHash('sha256').update(token).digest('hex');
