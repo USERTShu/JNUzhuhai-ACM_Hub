@@ -45,7 +45,7 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS documents_team_kind ON documents(team_id, kind);
   CREATE TABLE IF NOT EXISTS attachments (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     bytes BLOB NOT NULL
@@ -126,6 +126,30 @@ export function initializeBackend(passwordHash) {
         db.exec('DROP TABLE users; ALTER TABLE users_new RENAME TO users');
       }
       db.prepare("INSERT INTO users(account,name,password,role) VALUES ('jnu','后台',?,'backend') ON CONFLICT(account) DO UPDATE SET password=excluded.password").run(passwordHash);
+      if (db.prepare('PRAGMA user_version').get().user_version < 1) {
+        if (!db.prepare("SELECT sql FROM sqlite_master WHERE name='attachments'").get().sql.includes('AUTOINCREMENT')) {
+          db.exec(`
+            CREATE TABLE attachments_new (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+              name TEXT NOT NULL, bytes BLOB NOT NULL
+            );
+            INSERT INTO attachments_new SELECT * FROM attachments;
+            DROP TABLE attachments;
+            ALTER TABLE attachments_new RENAME TO attachments;
+            CREATE INDEX attachments_document ON attachments(document_id);
+          `);
+        }
+        db.exec("INSERT OR IGNORE INTO teams(name) VALUES ('ACM 训练队')");
+        db.exec(`
+          INSERT INTO membership(team_id, user_id, role)
+          SELECT t.id, u.id, 'admin' FROM teams t CROSS JOIN users u
+          WHERE t.name = 'ACM 训练队' AND u.account = 'jnu'
+            AND (SELECT count(*) FROM membership WHERE user_id = u.id) < 5
+          ON CONFLICT(team_id, user_id) DO NOTHING;
+          PRAGMA user_version = 1;
+        `);
+      }
       db.exec("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE account='jnu')");
       if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('数据库关联检查失败。');
     });

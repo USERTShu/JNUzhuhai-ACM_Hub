@@ -88,6 +88,7 @@ async function api(path, options = {}) {
     request.headers['Content-Type'] = 'application/json';
     request.body = JSON.stringify(options.body);
   }
+  if (options.form) request.body = options.form;
   if (options.file) {
     request.headers['Content-Type'] = 'application/octet-stream';
     request.body = options.file;
@@ -150,22 +151,6 @@ function noticeText(message, error = false) {
   notice.hidden = false;
   clearTimeout(noticeText.timer);
   noticeText.timer = setTimeout(() => { notice.hidden = true; }, 3200);
-}
-
-function hero(kind) {
-  const trainingView = kind === 'training';
-  return `<section class="hero ${trainingView ? '' : 'hero-resource'}">
-    <div class="hero-art" aria-hidden="true"></div>
-    <div class="hero-content">
-      <div class="hero-label"><span></span> 暨南大学 · 珠海校区</div>
-      <h1>${trainingView ? '训练工作台' : '训练资源库'}</h1>
-      <p>${trainingView ? '完成团队训练，记录做题进度和训练反馈。' : '查阅团队共享的资料、算法模板和训练复盘。'}</p>
-      <div class="hero-actions">
-        <a class="button button-primary" href="#catalog" data-action="catalog">${icon(trainingView ? 'list' : 'resources')}${trainingView ? '查看训练任务' : '浏览资源'}</a>
-        <a class="button button-hero" href="${trainingView ? '/resources' : '/training'}" data-link>${icon(trainingView ? 'resources' : 'training')}${trainingView ? '资源库' : '训练工作台'}</a>
-      </div>
-    </div>
-  </section>`;
 }
 
 function trainingCard(item) {
@@ -243,12 +228,11 @@ function dashboard(kind) {
     .sort((first, second) => second.updatedAt.localeCompare(first.updatedAt));
   const filters = trainingView ? tabs : [{ id: 'all', label: '全部资源' },
     ...Array.from(new Set(resources.map(item => item.category))).map(category => ({ id: category, label: category }))];
-  frame(kind, `${hero(kind)}
-    <div class="dashboard-grid ${trainingView ? '' : 'dashboard-resources'}" id="catalog">
+  frame(kind, `<div class="dashboard-grid ${trainingView ? '' : 'dashboard-resources'}" id="catalog">
       <section class="catalog" aria-labelledby="catalog-title">
-        <div class="section-heading"><div><div class="section-title"><h2 id="catalog-title">${trainingView ? '训练任务' : '资源目录'}</h2>
+        <div class="section-heading"><div><div class="section-title"><h1 id="catalog-title">${trainingView ? '训练任务' : '资源目录'}</h1>
           ${state.user ? '' : '<span class="demo-label">示例</span>'}</div>
-          <p>${state.user ? esc(teamNow()?.name || '暂无团队') : trainingView ? '预览题单、问卷和训练进度。' : '预览团队资源，登录后查看实际资料。'}</p></div>
+          ${state.user ? `<p>${esc(teamNow()?.name || '暂无团队')}</p>` : ''}</div>
           ${canManage() ? `<a class="button button-primary" href="${pathFor(kind)}/new" data-link>${icon('plus')}${trainingView ? '发布任务' : '新建资源'}</a>` : ''}
         </div>
         <div class="catalog-tools">
@@ -302,8 +286,16 @@ function passwordPage() {
     </form>`));
 }
 
-function textBlock(block) {
-  return `<section class="document-section text-section">${block.title ? `<h2>${esc(block.title)}</h2>` : ''}<div class="rich-text">${esc(block.text)}</div></section>`;
+function textBlock(block, attachments = []) {
+  const files = new Set(attachments.map(file => String(file.id)));
+  const parts = block.text.split(/\[([^\]\r\n]+)\]\(\/api\/files\/([1-9]\d*)\)/g);
+  const content = [esc(parts[0])];
+  for (let index = 1; index < parts.length; index += 3) {
+    const label = esc(parts[index]);
+    const id = parts[index+1];
+    content.push(files.has(id) ? `<a class="text-link" href="/api/files/${id}" download>${label}</a>` : label, esc(parts[index+2]));
+  }
+  return `<section class="document-section text-section">${block.title ? `<h2>${esc(block.title)}</h2>` : ''}<div class="rich-text">${content.join('')}</div></section>`;
 }
 
 function problemBlock(block, item, sample) {
@@ -380,7 +372,7 @@ function detailPage(item) {
     ${item.blocks.map(block => {
       if (block.type === 'problems') return problemBlock(block, item, sample);
       if (block.type === 'survey') return surveyBlock(block, item, sample);
-      return textBlock(block);
+      return textBlock(block, item.kind === 'resource' ? item.attachments : []);
     }).join('')}
     ${!training && !sample ? attachmentBlock(item) : ''}
     ${training ? `<div class="document-end">
@@ -425,7 +417,33 @@ function editorInput(label, path, value, attributes = '') {
 }
 
 function editorText(label, path, value, attributes = '') {
-  return `<label class="field"><span>${label}</span><textarea data-bind="${path}" ${attributes}>${esc(value)}</textarea></label>`;
+  return `<label class="field"><span>${label}</span><textarea aria-label="${esc(label)}" data-bind="${path}" ${attributes}>${esc(value)}</textarea></label>`;
+}
+
+function editorFiles(draft) {
+  return [...(draft.attachments || []).map(file => ({ ...file, reference: '/api/files/' + file.id })),
+    ...draft.pendingFiles.map(entry => ({ name: entry.file.name, size: entry.file.size, reference: 'attachment:' + entry.key, key: entry.key }))];
+}
+
+function renderEditorFiles() {
+  const draft = state.editor;
+  const files = editorFiles(draft);
+  $('#editor-files').innerHTML = files.map(file => `<div class="attachment-row">
+    <span class="attachment-name"><strong>${esc(file.name)}</strong><small>${fileSize(file.size)}${file.key ? ' · 保存时上传' : ''}</small></span>
+    ${file.key ? `<button type="button" class="button button-quiet" data-action="remove-pending-file" data-id="${file.key}">移除</button>` : ''}
+  </div>`).join('');
+  for (const button of document.querySelectorAll('[data-action="reference-file"]')) button.disabled = !files.length;
+}
+
+function insertFileReference(field, file) {
+  const start = field.selectionStart;
+  const end = field.selectionEnd;
+  const label = (field.value.slice(start, end) || file.name).replace(/[\[\]\r\n]/g, character => ({ '[':'［', ']':'］' })[character] || ' ');
+  const link = `[${label}](${file.reference})`;
+  if (field.value.length - end + start + link.length > field.maxLength) throw new Error('正文长度已达上限。');
+  field.setRangeText(link, start, end, 'end');
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  field.focus();
 }
 
 function editorBlock(block, index) {
@@ -455,7 +473,8 @@ function editorBlock(block, index) {
   } else {
     type = '文本';
     content = `${editorInput('小标题（选填）', `${prefix}.title`, block.title, 'maxlength="100"')}
-      ${editorText('正文', `${prefix}.text`, block.text, 'rows="6" maxlength="20000" required')}`;
+      ${editorText('正文', `${prefix}.text`, block.text, 'rows="6" maxlength="20000" required')}
+      ${state.editor.kind === 'resource' ? `<button type="button" class="button button-outline" data-action="reference-file" data-block="${index}">插入附件链接</button>` : ''}`;
   }
   return `<section class="document-section editor-section">
     <div class="panel-heading"><h2>${type}</h2><div class="editor-controls">
@@ -469,17 +488,19 @@ function editorBlock(block, index) {
 
 function renderEditorBlocks() {
   $('#editor-blocks').innerHTML = state.editor.blocks.map(editorBlock).join('');
+  if (state.editor.kind === 'resource') renderEditorFiles();
 }
 
 function editorPage(draft) {
   const training = draft.kind === 'training';
+  if (!training) draft.pendingFiles = [];
   const title = draft.id ? `编辑${training ? '任务' : '资源'}` : training ? '发布训练任务' : '新建资源';
   const categories = training ? taskCategories : resourceCategories;
   const options = Array.from(new Set([draft.category, ...categories]));
   const returnPath = draft.id ? docPath(draft) : pathFor(draft.kind);
   frame(draft.kind, `<div class="document-page">
     ${backLink(returnPath, draft.id ? '返回详情' : `返回${titleFor(draft.kind)}`)}
-    <header class="simple-heading"><h1>${title}</h1><p>${esc(draft.team.name)}${training ? '' : ' · 保存后可在详情页上传附件'}</p></header>
+    <header class="simple-heading"><h1>${title}</h1><p>${esc(draft.team.name)}</p></header>
     <form class="editor-form" data-form="editor">
       <section class="document-section editor-section"><div class="form-stack">
         ${editorInput('标题', 'title', draft.title, 'maxlength="100" required')}
@@ -488,6 +509,10 @@ function editorPage(draft) {
           ${training ? editorInput('截止日期（选填）', 'dueDate', draft.dueDate, 'type="date"') : ''}
         </div>
       </div></section>
+      ${training ? '' : `<section class="document-section editor-section"><h2>附件</h2>
+        <label class="field"><span>上传附件</span><input type="file" data-editor-files multiple></label>
+        <div id="editor-files" class="attachment-list" aria-live="polite"></div>
+      </section>`}
       <div id="editor-blocks"></div>
       <div class="editor-add">
         <button type="button" class="button button-outline" data-action="add-block" data-type="text">${icon('plus')}添加文本</button>
@@ -508,7 +533,14 @@ function teamsPage(members, requests) {
   const team = teamNow();
   const manager = canManage();
   frame('teams', `<div class="document-page">
-    <header class="simple-heading"><h1>我的团队</h1><p>已加入 ${state.teams.filter(team => team.joined).length} / 5 个团队，自己创建和管理的团队也计入名额。</p></header>
+    <header class="simple-heading"><h1>我的团队</h1><p>已加入 ${state.teams.filter(team => team.joined).length} / 5 个团队</p></header>
+    <section class="document-section"><h2>加入团队</h2>
+      <form class="form-stack compact-form" data-form="join-team">
+        ${input('邀请码', 'code', { attrs: 'maxlength="48" autocapitalize="characters" autocomplete="off" spellcheck="false" required', value: new URLSearchParams(location.search).get('code') })}
+        <div class="form-error" role="alert" hidden></div>
+        <button class="button button-primary" type="submit">申请加入</button>
+        <p class="muted" data-join-result role="status" hidden></p>
+      </form></section>
     <section class="document-section"><h2>创建团队</h2>
       <form class="form-stack compact-form" data-form="new-team">
         ${input('团队名称', 'name', { attrs: 'maxlength="50" required' })}
@@ -518,9 +550,9 @@ function teamsPage(members, requests) {
     ${team ? `<section class="document-section"><div class="panel-heading"><h2>${esc(team.name)}</h2>
       <button class="button button-outline" data-action="switch-team">切换团队</button></div>
       <div class="team-list">
-      ${manager ? '<button class="button button-primary" data-action="share-team">分享邀请链接</button>' : ''}
+      ${manager ? '<button class="button button-primary" data-action="share-team">查看邀请码</button>' : ''}
       ${team.joined ? '<button class="button button-outline" data-action="leave-team">退出团队</button>' : ''}</div>
-    </section>` : '<section class="document-section">你可以创建团队，或通过管理员发来的链接申请加入。</section>'}
+    </section>` : ''}
     ${manager ? `<section class="document-section"><h2>入队申请</h2>
       ${requests.length ? `<div class="member-list">${requests.map(person => `<div class="member-row">
         <label class="attachment-name"><input type="checkbox" name="applicant" value="${person.id}"> ${esc(person.name)} · ${esc(person.account)}</label>
@@ -605,13 +637,7 @@ async function render() {
     }
     if (['teams','join','messages'].includes(area)) {
       if (!state.user) return go('/login?next=' + encodeURIComponent(location.pathname), {replace:true});
-      if (area === 'join') {
-        const invite = await api('/api/invite/' + id);
-        if (!isCurrent()) return;
-        frame('teams',`<section class="simple-heading"><h1>${esc(invite.name)}</h1><p>团队邀请</p>
-          <button class="button button-primary" data-action="apply" data-id="${esc(id)}" ${invite.joined || invite.pending ? 'disabled' : ''}>${invite.joined ? '已加入团队' : invite.pending ? '已申请，等待审批' : '申请加入团队'}</button></section>`);
-        return;
-      }
+      if (area === 'join' && /^[a-f0-9]{48}$/.test(id)) return go('/teams?code=' + id, {replace:true});
       if (area === 'messages') {
         const rows = await api('/api/notices');
         if (!isCurrent()) return;
@@ -703,13 +729,20 @@ async function submitForm(form) {
     } else if (action === 'editor') {
       const draft = state.editor;
       if (draft.kind === 'training' && !draft.blocks.length) throw new Error('请至少添加一项训练内容。');
-      const saved = await api(draft.id ? `/api/documents/${draft.id}` : '/api/documents', {
-        method: draft.id ? 'PATCH' : 'POST',
-        body: { kind: draft.kind, teamId: draft.teamId, title: draft.title, summary: draft.summary,
-          category: draft.category, dueDate: draft.dueDate, blocks: draft.blocks.map(block => block.type === 'survey'
-            ? { ...block, questions: block.questions.map(question => ({ ...question, options: question.options.map(option => option.trim()).filter(Boolean) })) }
-            : block) },
-      });
+      const payload = { kind: draft.kind, teamId: draft.teamId, title: draft.title, summary: draft.summary,
+        category: draft.category, dueDate: draft.dueDate, blocks: draft.blocks.map(block => block.type === 'survey'
+          ? { ...block, questions: block.questions.map(question => ({ ...question, options: question.options.map(option => option.trim()).filter(Boolean) })) }
+          : block) };
+      const options = { method: draft.id ? 'PATCH' : 'POST' };
+      if (draft.pendingFiles?.length) {
+        const uploads = new FormData();
+        uploads.set('document', JSON.stringify(payload));
+        for (const { key, file } of draft.pendingFiles) uploads.append('file-' + key, file);
+        options.form = uploads;
+      } else {
+        options.body = payload;
+      }
+      const saved = await api(draft.id ? `/api/documents/${draft.id}` : '/api/documents', options);
       await go(docPath({ ...draft, id: draft.id || saved.id }));
       noticeText(draft.id ? '修改已保存' : draft.kind === 'training' ? '训练任务已发布' : '资源已保存');
     } else if (action === 'survey') {
@@ -727,6 +760,12 @@ async function submitForm(form) {
       await api(`/api/files/${item.id}?name=${encodeURIComponent(file.name)}`, { method: 'POST', file });
       if (state.detail === item) await render();
       noticeText('附件已上传');
+    } else if (action === 'join-team') {
+      const feedback = $('[data-join-result]', form);
+      feedback.hidden = true;
+      const team = await api('/api/invite', { method: 'POST', body: { code: data.code } });
+      feedback.textContent = team.joined ? `你已加入「${team.name}」。` : `已申请加入「${team.name}」，等待审批。`;
+      feedback.hidden = false;
     } else if (action === 'new-team') {
       const team = await api('/api/teams', { method: 'POST', body: data });
       await refreshSession(team.id);
@@ -775,9 +814,7 @@ function handleEditorAction(action, { block, direction, row, type }) {
 
 async function buttonAction(button) {
   const { action, id } = button.dataset;
-  if (action === 'catalog') {
-    $('#catalog').scrollIntoView({ behavior: 'smooth' });
-  } else if (action === 'filter') {
+  if (action === 'filter') {
     state.filter = button.dataset.filter;
     for (const option of document.querySelectorAll('[data-action="filter"]')) {
       option.setAttribute('aria-pressed', String(option === button));
@@ -785,7 +822,7 @@ async function buttonAction(button) {
     catalogResults(location.pathname.startsWith('/resources') ? 'resource' : 'training');
   } else if (action === 'switch-team') {
     await refreshSession();
-    showDialog('切换当前团队',state.teams.map(team => `<button class="button button-outline" data-action="choose-team" data-id="${team.id}">${esc(team.name)}${isGlobal() && !team.joined ? ' · 后台管理' : ''}${team.id === state.teamId ? ' · 当前' : ''}</button>`).join(' ') || '<p>暂无团队。可以在团队页创建团队或通过邀请链接加入。</p>');
+    showDialog('切换当前团队',state.teams.map(team => `<button class="button button-outline" data-action="choose-team" data-id="${team.id}">${esc(team.name)}${isGlobal() && !team.joined ? ' · 后台管理' : ''}${team.id === state.teamId ? ' · 当前' : ''}</button>`).join(' ') || '<p>暂无团队。可以在团队页创建团队或使用邀请码申请加入。</p>');
   } else if (action === 'choose-team') {
     state.teamId = Number(id);
     localStorage.setItem('acm.team.' + state.user.id, state.teamId);
@@ -795,17 +832,28 @@ async function buttonAction(button) {
     await go(location.pathname.startsWith('/teams') ? '/teams' : location.pathname.startsWith('/resources') ? '/resources' : '/training');
   } else if (action === 'share-team') {
     const {token} = await api(`/api/teams/${state.selectedTeam}/invite`,{method:'POST',body:{}});
-    const url = location.origin + '/join/' + token;
-    showDialog('分享团队邀请',`<label class="field">邀请链接<input readonly value="${esc(url)}"></label><button class="button button-primary" data-action="copy-invite">复制链接</button>`);
+    showDialog('团队邀请码', `<label class="field">邀请码<input readonly value="${esc(token.toUpperCase())}"></label>
+      <button class="button button-primary" data-action="copy-invite">复制邀请码</button>`);
   } else if (action === 'copy-invite') {
     const field = button.closest('dialog').querySelector('input');
     field.select();
     if (navigator.clipboard) await navigator.clipboard.writeText(field.value);
-    else if (!document.execCommand('copy')) throw new Error('请复制已选中的链接。');
-    noticeText('邀请链接已复制');
-  } else if (action === 'apply') {
-    await api('/api/invite/' + id,{method:'POST',body:{}});
-    await render();
+    else if (!document.execCommand('copy')) throw new Error('请复制已选中的邀请码。');
+    noticeText('邀请码已复制');
+  } else if (action === 'reference-file') {
+    showDialog('插入附件链接', editorFiles(state.editor).map((file, index) =>
+      `<button class="button button-outline" data-action="insert-file" data-block="${button.dataset.block}" data-id="${index}">${esc(file.name)}</button>`).join(' '));
+  } else if (action === 'insert-file') {
+    const file = editorFiles(state.editor)[Number(id)];
+    const field = $(`textarea[data-bind="blocks.${button.dataset.block}.text"]`);
+    button.closest('dialog').close();
+    insertFileReference(field, file);
+  } else if (action === 'remove-pending-file') {
+    const draft = state.editor;
+    draft.pendingFiles = draft.pendingFiles.filter(entry => entry.key !== id);
+    const reference = new RegExp('\\[([^\\]\\r\\n]+)\\]\\(attachment:' + id + '\\)', 'g');
+    for (const block of draft.blocks) if (block.type === 'text') block.text = block.text.replace(reference, '$1');
+    renderEditorBlocks();
   } else if (action === 'review') {
     const ids = id ? [Number(id)] : [...document.querySelectorAll('[name="applicant"]:checked')].map(field => Number(field.value));
     if (!ids.length) throw new Error('请选择要审批的申请。');
@@ -918,6 +966,20 @@ document.addEventListener('input', event => {
 
 document.addEventListener('change', async event => {
   const field = event.target;
+  if ('editorFiles' in field.dataset && state.editor) {
+    const files = [...field.files];
+    field.value = '';
+    if (field.form.dataset.pending) return;
+    const draft = state.editor;
+    const size = files.reduce((total, file) => total + file.size, 0)
+      + draft.pendingFiles.reduce((total, entry) => total + entry.file.size, 0);
+    if (files.some(file => file.size > 20 * 1024 * 1024) || size > 60 * 1024 * 1024) {
+      noticeText('单个附件最多 20 MB，每次保存最多上传 60 MB。', true);
+      return;
+    }
+    for (const file of files) draft.pendingFiles.push({ key: newId(), file });
+    renderEditorFiles();
+  }
   if (field.dataset.proof && field.files[0]) {
     const file = field.files[0];
     const item = state.detail;

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { promptBackendHash } from './scripts/password.mjs';
+import { backendPasswordMax, promptBackendHash } from './scripts/password.mjs';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
@@ -56,7 +56,10 @@ async function body(req, limit) {
 
 async function readJson(req) {
   if (req.headers['content-type']?.split(';')[0] !== 'application/json') fail(415, '请求格式错误。');
-  const bytes = await body(req, 512 * 1024);
+  return parseJson(await body(req, 512 * 1024));
+}
+
+function parseJson(bytes) {
   let value;
   try {
     value = JSON.parse(bytes);
@@ -131,9 +134,9 @@ function rateLimit(req, account) {
   }
 }
 
-function passwordField(value) {
-  if (typeof value !== 'string' || value.length < 6 || value.length > 128 || !value.trim()) {
-    fail(400, '请设置 6 至 128 位密码。');
+function passwordField(value, maximum = 128) {
+  if (typeof value !== 'string' || value.length < 6 || value.length > maximum || !value.trim()) {
+    fail(400, `请设置 6 至 ${maximum} 位密码。`);
   }
   return value;
 }
@@ -395,8 +398,14 @@ async function teamsRoute(req, res, user, path) {
   }
   if (!team.canManage) fail(403, '需要团队管理员权限。');
   if (section === 'invite' && method === 'POST') {
-    db.prepare('INSERT OR IGNORE INTO invitations VALUES (?,?)').run(id,randomBytes(24).toString('hex'));
-    return json(res,db.prepare('SELECT token FROM invitations WHERE team_id=?').get(id));
+    const find = db.prepare('SELECT token FROM invitations WHERE team_id=?');
+    const insert = db.prepare('INSERT OR IGNORE INTO invitations VALUES (?,?)');
+    let invitation = find.get(id);
+    while (!invitation) {
+      const token = randomBytes(6).toString('hex');
+      invitation = insert.run(id, token).changes ? { token } : find.get(id);
+    }
+    return json(res, invitation);
   }
   if (section === 'applications' && method === 'GET') {
     return json(res,db.prepare('SELECT u.id,u.name,u.account FROM applications a JOIN users u ON u.id=a.user_id WHERE team_id=? ORDER BY a.rowid').all(id));
@@ -461,29 +470,91 @@ async function teamsRoute(req, res, user, path) {
   fail(404,'找不到此操作。');
 }
 
-async function inviteRoute(req,res,user,token) {
-  const team = db.prepare('SELECT t.id,t.name FROM invitations i JOIN teams t ON t.id=i.team_id WHERE token=?').get(token);
-  if (!team) fail(404,'邀请链接无效或团队已解散。');
-  const joined = !!db.prepare('SELECT 1 FROM membership WHERE team_id=? AND user_id=?').get(team.id,user.id);
-  if (req.method === 'POST' && !joined) {
-    ensureSlot(user.id);
-    db.prepare('INSERT OR IGNORE INTO applications VALUES (?,?)').run(team.id,user.id);
+function applyWithCode(res, user, code, lookupOnly) {
+  const token = typeof code === 'string' ? code.trim().toLowerCase() : '';
+  if (!/^(?:[a-f0-9]{12}|[a-f0-9]{48})$/.test(token)) fail(400, '请输入有效的邀请码。');
+  const result = transaction(() => {
+    const team = db.prepare('SELECT t.id,t.name FROM invitations i JOIN teams t ON t.id=i.team_id WHERE token=?').get(token);
+    if (!team) fail(404, '邀请码无效或团队已解散。');
+    const joined = !!db.prepare('SELECT 1 FROM membership WHERE team_id=? AND user_id=?').get(team.id,user.id);
+    const pending = !!db.prepare('SELECT 1 FROM applications WHERE team_id=? AND user_id=?').get(team.id,user.id);
+    if (!lookupOnly && !joined && !pending) {
+      ensureSlot(user.id);
+      db.prepare('INSERT INTO applications VALUES (?,?)').run(team.id,user.id);
+    }
+    return { ...team, joined, pending: pending || (!lookupOnly && !joined) };
+  });
+  return json(res, result);
+}
+
+function attachmentName(value) {
+  const name = textField(value, '文件名', 255);
+  if (/[\/\\\x00-\x1f\x7f]/.test(name) || ['.', '..'].includes(name)) fail(400, '文件名无效。');
+  return name;
+}
+
+async function readDocumentSubmission(req) {
+  const contentType = req.headers['content-type'] || '';
+  if (!contentType.startsWith('multipart/form-data;')) return { data: await readJson(req), files: [] };
+  const bytes = await body(req, 61 * 1024 * 1024);
+  let form;
+  try {
+    form = await new Response(bytes, { headers: { 'Content-Type': contentType } }).formData();
+  } catch {
+    fail(400, '附件上传格式无效。');
   }
-  const pending = !!db.prepare('SELECT 1 FROM applications WHERE team_id=? AND user_id=?').get(team.id,user.id);
-  return json(res,{...team,joined,pending});
+  const metadata = form.get('document');
+  if (form.getAll('document').length !== 1 || typeof metadata !== 'string' || Buffer.byteLength(metadata) > 512 * 1024) fail(400, '资源内容无效。');
+  const data = parseJson(metadata);
+  const files = [];
+  const keys = new Set();
+  let total = 0;
+  for (const [field, value] of form) {
+    if (field === 'document') continue;
+    const key = /^file-([a-f0-9]{32})$/.exec(field)?.[1];
+    if (!key || !(value instanceof File) || keys.has(key)) fail(400, '附件格式无效。');
+    keys.add(key);
+    total += value.size;
+    if (value.size > maxUpload || total > 3 * maxUpload) fail(413, '单个附件最多 20 MB，每次保存最多上传 60 MB。');
+    files.push({ key, name: attachmentName(value.name), bytes: Buffer.from(await value.arrayBuffer()) });
+  }
+  return { data, files };
+}
+
+function storeResourceFiles(documentId, fields, files) {
+  const insert = db.prepare('INSERT INTO attachments (document_id, name, bytes) VALUES (?, ?, ?)');
+  const uploaded = new Map(files.map(file => [file.key, insert.run(documentId, file.name, file.bytes).lastInsertRowid]));
+  const blocks = JSON.parse(fields[4]);
+  for (const block of blocks) {
+    if (block.type !== 'text') continue;
+    block.text = block.text.replace(/(\[[^\]\r\n]+\]\()attachment:([a-f0-9]{32})\)/g, (_, prefix, key) => {
+      const id = uploaded.get(key);
+      if (!id) fail(400, '正文引用了尚未添加的附件。');
+      return `${prefix}/api/files/${id})`;
+    });
+  }
+  return JSON.stringify(blocks);
 }
 
 async function documentsRoute(req, res, user, path) {
   if (path === '/api/documents' && req.method === 'POST') {
-    const data = await readJson(req);
+    const { data, files } = await readDocumentSubmission(req);
     const team = teamAccess(user, positiveId(data.teamId));
     if (!team.canManage) fail(403, '你的团队角色无法发布内容。');
     if (!['training', 'resource'].includes(data.kind)) fail(400, '无效的内容类型。');
     const fields = documentFields(data, data.kind);
-    const result = db.prepare(`
-      INSERT INTO documents (team_id, author_id, kind, title, summary, category, due_date, blocks) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(team.id, user.id, data.kind, ...fields);
-    return json(res, { id: Number(result.lastInsertRowid) }, 201);
+    if (files.length && data.kind !== 'resource') fail(400, '仅资源支持编辑时上传附件。');
+    const id = transaction(() => {
+      const result = db.prepare(`
+        INSERT INTO documents (team_id, author_id, kind, title, summary, category, due_date, blocks) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(team.id, user.id, data.kind, ...fields);
+      if (data.kind === 'resource') {
+        const blocks = storeResourceFiles(result.lastInsertRowid, fields, files);
+        db.prepare('UPDATE documents SET blocks=? WHERE id=?').run(blocks, result.lastInsertRowid);
+      }
+      return Number(result.lastInsertRowid);
+    });
+    return json(res, { id }, 201);
   }
 
   const route = /^\/api\/documents\/(\d+)(?:\/(progress|responses))?$/.exec(path);
@@ -506,9 +577,12 @@ async function documentsRoute(req, res, user, path) {
     return json(res, { ...serializeDocument({ ...document, ...progress }, true), proofs: proofIds(document.id,user.id), team });
   }
   if (!route[2] && req.method === 'PATCH') {
-    const fields = documentFields(await readJson(req), document.kind);
+    const { data, files } = await readDocumentSubmission(req);
+    const fields = documentFields(data, document.kind);
+    if (files.length && document.kind !== 'resource') fail(400, '仅资源支持编辑时上传附件。');
     transaction(() => {
       const previous = documentAccess(user, document.id, true).document;
+      if (document.kind === 'resource') fields[4] = storeResourceFiles(document.id, fields, files);
       const oldProblems = trainingItems(JSON.parse(previous.blocks)).problems;
       const newProblems = new Map(trainingItems(JSON.parse(fields[4])).problems.map(problem => [problem.id, problem]));
       for (const old of oldProblems) {
@@ -575,8 +649,7 @@ async function filesRoute(req, res, user, url) {
   const id = positiveId(route[1]);
   if (req.method === 'POST') {
     documentAccess(user, id, true);
-    const name = textField(url.searchParams.get('name'), '文件名', 255);
-    if (/[\/\\\x00-\x1f\x7f]/.test(name) || ['.', '..'].includes(name)) fail(400, '文件名无效。');
+    const name = attachmentName(url.searchParams.get('name'));
     const bytes = await body(req, maxUpload);
     documentAccess(user, id, true);
     const result = db.prepare('INSERT INTO attachments (document_id, name, bytes) VALUES (?, ?, ?)').run(id, name, bytes);
@@ -615,8 +688,13 @@ async function api(req, res, url) {
   }
   if (!user) fail(401, '请先登录。');
 
-  if (/^\/api\/invite\/[a-f0-9]{48}$/.test(path) && ['GET','POST'].includes(req.method))
-    return inviteRoute(req,res,user,path.split('/').pop());
+  if (path === '/api/invite' && req.method === 'POST') {
+    return applyWithCode(res, user, (await readJson(req)).code, false);
+  }
+  const legacyCode = /^\/api\/invite\/([a-f0-9]{48})$/.exec(path)?.[1];
+  if (legacyCode && ['GET', 'POST'].includes(req.method)) {
+    return applyWithCode(res, user, legacyCode, req.method === 'GET');
+  }
   if (path === '/api/notices' && req.method === 'GET') {
     return json(res,db.prepare('SELECT id,message,seen,created_at FROM notices WHERE user_id=? ORDER BY id DESC').all(user.id));
   }
@@ -632,7 +710,7 @@ async function api(req, res, url) {
     rateLimit(req, user.account);
     const record = db.prepare('SELECT password FROM users WHERE id = ?').get(user.id);
     if (oldPassword.length > 128 || !await checkPassword(oldPassword, record.password)) fail(400, '当前密码错误。');
-    const password = await hashPassword(passwordField(data.password));
+    const password = await hashPassword(passwordField(data.password, privileged(user) ? backendPasswordMax : 128));
     const token = transaction(() => {
       const result = db.prepare('UPDATE users SET password = ? WHERE id = ? AND password = ?').run(password, user.id, record.password);
       if (!result.changes) fail(409, '密码已更改，请重新登录。');
